@@ -8,7 +8,8 @@ reports nothing.
 4.5 part B; `index.artifact` and `index.artifact_removal`, by the same two handlers, from Story 5.1 part B),
 `question.answer` (Story 2.4, `gmshield_worker.lanes.answer`), `content.draft` (Story 5.3 part A,
 `gmshield_worker.lanes.draft`) and
-`library.search` (Story 3.9, `gmshield_worker.lanes.search`) run in every mode; `probe`, `test.question` (Story 2.3,
+`library.search` (Story 3.9, `gmshield_worker.lanes.search`) and `rule.check` (Story 7.5 part A,
+`gmshield_worker.lanes.conflict`) run in every mode; `probe`, `test.question` (Story 2.3,
 `gmshield_worker.lanes.question`) and `test.model` (Story 2.10, `gmshield_worker.lanes.model_probe`) in test mode
 only. The index and question handlers open a Qdrant client of
 their own for each job.
@@ -24,7 +25,7 @@ from typing import Protocol
 from gmshield_worker.backend.client import ClaimedJob, JobsApi, Outcome
 from gmshield_worker.backend.files import JobFiles
 from gmshield_worker.ingestion import step
-from gmshield_worker.lanes import answer, draft, model_probe, probe, question, search
+from gmshield_worker.lanes import answer, conflict, draft, model_probe, probe, question, search
 from gmshield_worker.retrieval import indexing, store
 from gmshield_worker.retrieval.embedding import Embedder
 from gmshield_worker.settings import Settings
@@ -35,7 +36,8 @@ class Handler(Protocol):
 
 
 def handlers_for(settings: Settings) -> Mapping[str, Handler]:
-    """The handlers this worker runs: ingestion steps, the index, the answer, the draft and the library search always,
+    """The handlers this worker runs: ingestion steps, the index, the answer, the draft, the library search and the rule
+    check always,
     the probe, the question probe and the model probe in test mode only."""
     files = JobFiles(settings.backend_url, settings.worker_credential)
     stores = partial(store.passage_store, settings.index)
@@ -51,6 +53,7 @@ def handlers_for(settings: Settings) -> Mapping[str, Handler]:
         answer.KIND: answer.AnswerJob(reader, embedder, stores, settings.models),
         draft.KIND: draft.DraftJob(reader, embedder, stores, settings.models),
         search.KIND: search.SearchJob(reader, embedder, stores),
+        conflict.KIND: conflict.ConflictJob(reader, embedder, stores, settings.models),
     }
     if settings.test_mode:
         found[probe.KIND] = probe.run

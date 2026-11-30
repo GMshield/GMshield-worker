@@ -602,6 +602,19 @@ lockfile and the production image:
     Ollama tunnel and appended to `vectors.json` (`record_embeddings.py --check` passes on all 39 inputs).
   - Deploy order: the backend (it adds the job kind), then this worker, then the frontend, which creates the first
     search.
+- **Check a rule against the rules in play (Story 7.5 part A, `rule.check`, backend contract 1.29.0).** Registered in
+  every mode (`lanes/conflict.py`). The input is the question input's shape with `rule: {name, content}`
+  (`question_input(raw, field="rule")`); the rule records near it are found as a library search finds records
+  (`rank_tiers` with `store.records_of("rule")`, at most 12 a tier and 24 in all, tier order) and read through
+  `POST …/records`. With none, the result is `{"conflicts": []}` and no model is called. Otherwise one strict
+  structured call (`conflict_schema`, title `rule_conflicts`, each `recordId` an enum of the handed ids): the system
+  message is `CONFLICT_PROMPT` (instructions only), the user turn the rule and the records as escaped data inside the
+  document delimiter, then a fixed task line. The answer keeps handed ids once each, one-line sentences cut to 300 code
+  points, at most 20: `{"conflicts": [{recordId, disagreement}]}` with the call's usage. `model.unavailable` (and an
+  unavailable search) is retried; a refusal, a truncation, an invalid answer or an error of the call ends the job. The
+  fake model answers one conflict (`CONFLICT_SENTENCE`) for each record block holding `fake:conflict`.
+  `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.20.0 (only a 1.29.0 backend creates the kind). Deploy order: backend,
+  worker, frontend.
 - **Models through LangGraph, with a switchable provider (Story 2.10, AD-18, backend contract 1.9.0).** The backend
   chooses the provider, model and tier of each attempt; the worker never chooses one and never falls back to another.
   - **Claim.** Every claim states `providers`: those the worker holds a key for (test mode: `azure-openai`,
