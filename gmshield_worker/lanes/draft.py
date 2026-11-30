@@ -128,8 +128,12 @@ DRAFT_PROMPT = (
     "language ('O que você precisaria acrescentar' in Portuguese, 'What you would have to add' in English) with a "
     "list of the parts of the idea that no source covers, as the GM's own to write: these parts are the GM's idea, "
     "not elements drawn from your own knowledge, so they carry no [[<passage id>]] or [[<record id>]], and you "
-    "invent no number, value or scale for them. If nothing in the sources is close to the idea, the one sentence "
-    "saying that nothing in the sources fits the request is the whole answer, with neither heading."
+    "invent no number, value or scale for them. In such a draft these two headings take the place of the list of "
+    "'name: value' fields. This uncited list stays allowed even where a later rule allows your own knowledge, since "
+    "it holds only the GM's idea: anything you add from your own knowledge goes only in the paragraph that rule "
+    "names, never in either list. If nothing in the sources is close to the idea, the one sentence saying that "
+    "nothing in the sources fits the request is the whole answer, with neither heading; when a later rule allows "
+    "your own knowledge, that rule decides instead what such a draft holds."
 )
 # Story 7.3: the opening words of the fit rules in `DRAFT_PROMPT`, which tell the test-mode fake model
 # (`models.fake.FIT_MARKER`) to fit a loot or encounter draft.

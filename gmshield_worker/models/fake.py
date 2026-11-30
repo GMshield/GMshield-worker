@@ -228,12 +228,17 @@ def answer_text(
     return f"{sourced}\n\n{model}" if model_knowledge else sourced
 
 
+def draft_model_paragraph(provider: str) -> str:
+    """The uncited model paragraph a fake draft ends with when model knowledge is on, opened by `MODEL_MARKER`."""
+    return f"{MODEL_MARKER}Conhecimento do modelo simulado ({provider}): em geral, assim se faz."
+
+
 def draft_text(provider: str, ids: Sequence[str], *, model_knowledge: bool = False, fit: str | None = None) -> str:
     """The fake's draft (Story 5.3 part A): a heading naming "Rascunho simulado (provider)", then one cited field per
     id in the order given (the backend's tier order, campaign first), with no tier marker; without any id, one sentence
     saying nothing fits. Story 7.3: a fitted draft's `fit` (`fit_text`) follows its fields. With `model_knowledge`, a
     last paragraph opened by `MODEL_MARKER`, uncited, as `answer_text` adds it; with no id, only that paragraph."""
-    model = f"{MODEL_MARKER}Conhecimento do modelo simulado ({provider}): em geral, assim se faz."
+    model = draft_model_paragraph(provider)
     if not ids:
         return model if model_knowledge else f"Rascunho simulado ({provider}): nada nas fontes serve para este pedido."
     fields = "\n".join(f"- Elemento {number}: da fonte ✓[[{source}]]" for number, source in enumerate(ids, 1))
@@ -246,15 +251,12 @@ def draft_text(provider: str, ids: Sequence[str], *, model_knowledge: bool = Fal
 def mechanics_text(provider: str, close: Sequence[str], *, model_knowledge: bool = False) -> str:
     """An idea's mechanics (Story 7.4): under the draft's heading, the `COVERED_HEADING` section citing each `close`
     id in order, then the `ADD_HEADING` section with `TO_ADD`, uncited; without a close id, `draft_text`'s nothing-fits
-    sentence. With `model_knowledge`, the last paragraph is `draft_text`'s."""
+    sentence. With `model_knowledge`, the last paragraph is `draft_model_paragraph`."""
     if not close:
         return draft_text(provider, [], model_knowledge=model_knowledge)
     covered = "\n".join(f"- Mecânica {number}: da fonte ✓[[{source}]]" for number, source in enumerate(close, 1))
     drafted = f"## Rascunho simulado ({provider})\n\n{COVERED_HEADING}\n\n{covered}\n\n{ADD_HEADING}\n\n{TO_ADD}"
-    if not model_knowledge:
-        return drafted
-    model = f"{MODEL_MARKER}Conhecimento do modelo simulado ({provider}): em geral, assim se faz."
-    return f"{drafted}\n\n{model}"
+    return f"{drafted}\n\n{draft_model_paragraph(provider)}" if model_knowledge else drafted
 
 
 def expressed(system: str, asked: str, given: str) -> list[str] | None:

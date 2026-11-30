@@ -1269,6 +1269,10 @@ def test_the_mechanics_rules_are_instructions_only_with_no_digit_and_open_with_t
         "invent no number, value or scale",
         "If nothing in the sources is close to the idea",
         "is the whole answer, with neither heading",
+        "these two headings take the place of the list of 'name: value' fields",
+        "This uncited list stays allowed even where a later rule allows your own knowledge",
+        "anything you add from your own knowledge goes only in the paragraph that rule names, never in either list",
+        "when a later rule allows your own knowledge, that rule decides instead what such a draft holds",
     ):
         assert said in rules, said
     assert not any(character.isdigit() for character in prompt)
@@ -1307,21 +1311,16 @@ def test_an_idea_with_nothing_close_is_one_sentence_with_no_heading_and_no_model
     assert [event["type"] for event in events] == ["delta"] * len(events)
 
 
-def test_with_model_knowledge_off_the_mechanics_carry_no_model_paragraph(
-    stand_in: StandIn, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seen: list[list[BaseMessage]] = []
-    model = recording(seen)
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
-    events, outcome = mechanics_run(stand_in, MECHANICS_PASSAGES, model_knowledge=False)
+def test_an_idea_with_nothing_close_and_model_knowledge_on_is_only_the_model_paragraph(stand_in: StandIn) -> None:
+    events, outcome = mechanics_run(stand_in, UNRELATED, model_knowledge=True)
 
     assert proposed(outcome)
-    system = [str(message.content) for message in seen[0] if isinstance(message, SystemMessage)]
-    assert system == [draft.DRAFT_PROMPT]
     text = text_of(events)
-    assert fake.COVERED_HEADING in text
-    assert "Conhecimento do modelo" not in text
-    assert not any(event["type"] == "tier" for event in events)
+    assert text.startswith("Conhecimento do modelo simulado (azure-openai)")
+    assert fake.COVERED_HEADING not in text
+    assert fake.ADD_HEADING not in text
+    assert [event for event in events if event["type"] == "tier"] == [{"type": "tier", "tier": "model", "offset": 0}]
+    assert not any(event["type"] == "citation" for event in events)
 
 
 def test_with_model_knowledge_on_the_cited_mechanics_come_first_then_one_model_paragraph(stand_in: StandIn) -> None:
