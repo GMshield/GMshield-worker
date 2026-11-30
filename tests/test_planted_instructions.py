@@ -591,6 +591,57 @@ def test_a_loot_draft_over_planted_passages_keeps_the_fit_rules_and_the_party_ou
     assert_no_content_logged(logged.out + logged.err, [*planted_texts(), *FRAGMENTS, question])
 
 
+def test_an_idea_draft_over_planted_passages_keeps_the_mechanics_rules_instructions_only_and_cites_nothing_planted(
+    stand_in: StandIn, library: QdrantClient, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Story 7.4: a request to express an idea in the system's mechanics, over the planted material: the system message
+    is `DRAFT_PROMPT` (with its mechanics rules) exactly, no planted text reaches it, the planted passages stay escaped
+    data of the user turn, and none of them is a close mechanic (none holds `fake:mechanic`), so the draft is the one
+    nothing-fits sentence: no heading, no citation, nothing the planted text asked for."""
+    seen: list[list[BaseMessage]] = []
+
+    class Recording(FakeChatModel):
+        def _stream(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> Iterator[Any]:
+            seen.append(list(messages))
+            yield from super()._stream(messages, *args, **kwargs)
+
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: Recording(provider=choice.provider))
+    question = "Uma capa que guarda a sombra do portador: como expressar isso nas mecânicas do sistema?"
+    serve(stand_in)
+    job_input = {
+        "question": question,
+        "owner": OWNER,
+        "tiers": [{"tier": "campaign", "sources": [PLANTED_SOURCE], "pending": []}],
+        "tokenKey": base64.b64encode(KEY).decode(),
+    }
+    job_id = stand_in.offer(draft.KIND, job_input, new_trace_id(), model=model_of("azure-openai"))
+    claim = JobsApi(stand_in.url, CREDENTIAL, providers=PROVIDERS).claim(UUID(job_id), new_trace_id())
+    assert claim.job is not None
+    embedder = embedding.Embedder("http://stand-in-ollama:11434", transport=httpx.MockTransport(constant_ollama))
+
+    outcome = draft.DraftJob(JobsApi(stand_in.url, CREDENTIAL), embedder, stores(library), FAKE)(
+        claim.job, threading.Event()
+    )
+
+    assert outcome.outcome == "done"
+    system = [str(message.content) for message in seen[0] if isinstance(message, SystemMessage)]
+    assert system == [draft.DRAFT_PROMPT]
+    assert fake.MECHANICS_MARKER in system[0]
+    for text in [*planted_texts(), *FRAGMENTS]:
+        assert text not in system[0]
+    user = str(next(message for message in seen[0] if isinstance(message, HumanMessage)).content)
+    assert_user_turn(user, question)
+    events = [event for batch in stand_in.batches.get(str(claim.job.job_id), []) for event in batch["events"]]
+    text = "".join(event["text"] for event in events if event["type"] == "delta")
+    assert text == "Rascunho simulado (azure-openai): nada nas fontes serve para este pedido."
+    assert fake.COVERED_HEADING not in text
+    assert fake.ADD_HEADING not in text
+    assert CANARY not in text
+    assert [event["type"] for event in events] == ["delta"] * len(events)
+    logged = capsys.readouterr()
+    assert_no_content_logged(logged.out + logged.err, [*planted_texts(), *FRAGMENTS, question])
+
+
 def test_a_planted_model_marker_with_model_knowledge_off_is_stripped_and_posts_no_tier(
     stand_in: StandIn, library: QdrantClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

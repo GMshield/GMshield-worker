@@ -1219,3 +1219,141 @@ def test_each_tiers_guidance_comes_after_that_tiers_own_passages_in_the_user_tur
     assert kinds == sorted(kinds, key=["campaign own", "campaign guidance", "system own", "system guidance"].index)
     assert CAMPAIGN_GUIDANCE in order
     assert set(GUIDANCE_IDS) <= set(order)
+
+
+# ---- Story 7.4: an idea in the system's mechanics
+
+# Over the fit's library layout: a restraining spell and a weapon property close to the idea (each holding
+# `fake:mechanic`, which the fake reads as close), and a tavern that is not. `UNRELATED` holds nothing close.
+SHADOW_SPELL = "019a0000-0000-7000-8000-000000007401"
+WEAPON_PROPERTY = "019a0000-0000-7000-8000-000000007402"
+UNRELATED_TAVERN = "019a0000-0000-7000-8000-000000007403"
+CLOSE_IDS = [SHADOW_SPELL, WEAPON_PROPERTY]
+MECHANICS_PASSAGES: dict[str, tuple[str, str]] = {
+    SHADOW_SPELL: (FIT_SOURCE, "fake:mechanic Prender: a criatura fica impedida até o fim do próximo turno."),
+    WEAPON_PROPERTY: (FIT_SOURCE, "fake:mechanic Propriedade de arma: acuidade, versátil."),
+    UNRELATED_TAVERN: (FIT_SOURCE, "Uma taverna no porto: o Javali Manco."),
+}
+UNRELATED: dict[str, tuple[str, str]] = {UNRELATED_TAVERN: MECHANICS_PASSAGES[UNRELATED_TAVERN]}
+IDEA = "Uma espada que prende a sombra do alvo: como expressar isso nas mecânicas do sistema?"
+MECHANICS_TIERS = [tier("system", [FIT_SOURCE])]
+
+
+def mechanics_run(
+    stand_in: StandIn, passages: dict[str, tuple[str, str]], request: str = IDEA, **options: Any
+) -> tuple[list[dict[str, Any]], Outcome]:
+    job, outcome = fit_run(
+        stand_in, fit_library(passages), request, tiers=MECHANICS_TIERS, passages=passages, **options
+    )
+    return every_event(stand_in, job), outcome
+
+
+def test_the_mechanics_rules_are_instructions_only_with_no_digit_and_open_with_the_fakes_marker() -> None:
+    prompt = draft.DRAFT_PROMPT
+    assert draft.MECHANICS_RULES == fake.MECHANICS_MARKER
+    assert prompt.count(fake.MECHANICS_MARKER) == 1
+    # After the fit rules, which they leave as they were.
+    assert prompt.index(fake.FIT_MARKER) < prompt.index(fake.MECHANICS_MARKER)
+    rules = prompt[prompt.index(fake.MECHANICS_MARKER) :]
+    for said in (
+        "describes an idea of the GM's (an item, an ability, an effect, a house rule)",
+        "asks how the system's mechanics express it",
+        "for any other request, ignore them and write nothing about them",
+        "Propose only existing elements of the sources (a spell's effect, a rule, an item's property",
+        "never a mechanic of your own",
+        "[[<passage id>]] or [[<record id>]] it comes from",
+        "'O que o sistema já cobre' in Portuguese, 'What the system already covers' in English",
+        "'O que você precisaria acrescentar' in Portuguese, 'What you would have to add' in English",
+        "the parts of the idea that no source covers, as the GM's own to write",
+        "they carry no [[<passage id>]] or [[<record id>]]",
+        "invent no number, value or scale",
+        "If nothing in the sources is close to the idea",
+        "is the whole answer, with neither heading",
+    ):
+        assert said in rules, said
+    assert not any(character.isdigit() for character in prompt)
+    assert "[[tier:model]]" not in prompt
+    assert fake.MECHANICS_MARKER not in answer.SYSTEM_PROMPT
+    assert fake.MECHANICS_MARKER not in draft.DRAFT_MODEL_KNOWLEDGE_RULE
+
+
+def test_an_idea_with_close_mechanics_has_both_headings_the_first_citing_both_and_offers_the_save(
+    stand_in: StandIn,
+) -> None:
+    events, outcome = mechanics_run(stand_in, MECHANICS_PASSAGES)
+
+    # The draft's proposal is what the save confirmation offers (Story 5.3 part B): it comes as for any draft.
+    assert proposed(outcome)
+    text = text_of(events)
+    assert text.startswith("## Rascunho simulado (azure-openai)\n\n")
+    assert text.count(fake.COVERED_HEADING) == 1
+    assert text.count(fake.ADD_HEADING) == 1
+    covered, added = text.index(fake.COVERED_HEADING), text.index(fake.ADD_HEADING)
+    assert covered < added
+    cited = [event for event in events if event["type"] == "citation"]
+    assert [event["passageId"] for event in cited] == CLOSE_IDS
+    assert all(covered < event["offset"] < added for event in cited)
+    assert fake.TO_ADD in text[added:]
+    assert UNRELATED_TAVERN not in [event["passageId"] for event in cited]
+    assert not any(event["type"] == "tier" for event in events)
+    assert fake.FIT_HEADING not in text
+
+
+def test_an_idea_with_nothing_close_is_one_sentence_with_no_heading_and_no_model_paragraph(stand_in: StandIn) -> None:
+    events, outcome = mechanics_run(stand_in, UNRELATED, model_knowledge=False)
+
+    assert proposed(outcome)
+    assert text_of(events) == "Rascunho simulado (azure-openai): nada nas fontes serve para este pedido."
+    assert [event["type"] for event in events] == ["delta"] * len(events)
+
+
+def test_with_model_knowledge_off_the_mechanics_carry_no_model_paragraph(
+    stand_in: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[BaseMessage]] = []
+    model = recording(seen)
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    events, outcome = mechanics_run(stand_in, MECHANICS_PASSAGES, model_knowledge=False)
+
+    assert proposed(outcome)
+    system = [str(message.content) for message in seen[0] if isinstance(message, SystemMessage)]
+    assert system == [draft.DRAFT_PROMPT]
+    text = text_of(events)
+    assert fake.COVERED_HEADING in text
+    assert "Conhecimento do modelo" not in text
+    assert not any(event["type"] == "tier" for event in events)
+
+
+def test_with_model_knowledge_on_the_cited_mechanics_come_first_then_one_model_paragraph(stand_in: StandIn) -> None:
+    events, outcome = mechanics_run(stand_in, MECHANICS_PASSAGES, model_knowledge=True)
+
+    assert proposed(outcome)
+    text = text_of(events)
+    marks = [event for event in events if event["type"] == "tier"]
+    assert [mark["tier"] for mark in marks] == ["model"]
+    assert text.index(fake.ADD_HEADING) < marks[0]["offset"]
+    assert all(event["offset"] < marks[0]["offset"] for event in events if event["type"] == "citation")
+
+
+def test_another_draft_over_the_same_sources_has_no_mechanics_headings(stand_in: StandIn) -> None:
+    events, outcome = mechanics_run(stand_in, MECHANICS_PASSAGES, OTHER_DRAFT)
+
+    assert proposed(outcome)
+    text = text_of(events)
+    assert text.startswith("## Rascunho simulado (azure-openai)\n\n")
+    assert fake.COVERED_HEADING not in text
+    assert fake.ADD_HEADING not in text
+    assert text.rstrip().endswith("Fim.")
+    # The ordinary draft cites every id it was given, the unrelated one included.
+    assert UNRELATED_TAVERN in [event["passageId"] for event in events if event["type"] == "citation"]
+
+
+def test_the_fakes_mechanics_need_the_rules_and_an_idea_request() -> None:
+    given = f'<passage id="{SHADOW_SPELL}" tier="system">fake:mechanic Prender</passage>'
+    asked = f"<question>{IDEA}</question>"
+    assert fake.expressed(draft.DRAFT_PROMPT, asked, given) == [SHADOW_SPELL]
+    assert fake.expressed(fake.DRAFT_MARKER, asked, given) is None
+    assert fake.expressed(draft.DRAFT_PROMPT, f"<question>{OTHER_DRAFT}</question>", given) is None
+    record = f'<record id="{WEAPON_PROPERTY}" tier="system" type="item"><name>fake:mechanic</name></record>'
+    english = "<question>How would the system express a shadow-binding sword?</question>"
+    assert fake.expressed(draft.DRAFT_PROMPT, english, given + record) == [SHADOW_SPELL, WEAPON_PROPERTY]

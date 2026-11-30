@@ -33,6 +33,15 @@ guidance, `DraftJob.sources` runs one more search after the answer's (`search.fi
 fixed bilingual query) and merges its passages into the draft's, deduplicated, under the same scope and grant; a failed
 guidance pass leaves the draft its first sources (`GUIDANCE_UNAVAILABLE`). An answer searches as before.
 
+Story 7.4 (no contract change), an idea in the system's mechanics: `DRAFT_PROMPT` ends with the mechanics rules (opened
+by `MECHANICS_RULES`, the words of `models.fake.MECHANICS_MARKER`), instructions only, with no library text and no
+digit. They apply only to a request that describes an idea (an item, an ability, an effect, a house rule) and asks how
+the system expresses it: existing elements of the sources only, each with its `[[<id>]]`, under "O que o sistema já
+cobre" / "What the system already covers", then the uncited parts of the idea the GM would write, with no number or
+scale, under "O que você precisaria acrescentar" / "What you would have to add"; nothing close in the sources leaves the
+one nothing-fits sentence, with neither heading. The model-knowledge rule, the guidance pass and the proposal are
+unchanged, so such a draft ends with the save confirmation as any other.
+
 Story 5.3 part B (internal contract 1.26.0), the proposal: once a draft has streamed to its plain end (not stopped, not
 failed, no batch refused: `AnswerJob.finished`), one more model call says what it is.
 
@@ -107,11 +116,27 @@ DRAFT_PROMPT = (
     "party's size and level ('não definido', in English 'not set', for each of them the user's message does not "
     "hold), and the [[<passage id>]] or [[<record id>]] of each source that gave the treasure or difficulty "
     "guidance. When nothing in the sources fits the request, the one sentence saying so is still the whole answer, "
-    "with no such heading."
+    "with no such heading. "
+    # Story 7.4: the mechanics rules, instructions only (no library text, no digit).
+    "When the request describes an idea of the GM's (an item, an ability, an effect, a house rule) and asks how the "
+    "system's mechanics express it, also follow the mechanics rules below; for any other request, ignore them and "
+    "write nothing about them. Propose only existing elements of the sources (a spell's effect, a rule, an item's "
+    "property: each a passage or a record), never a mechanic of your own, and write after each one the [[<passage "
+    "id>]] or [[<record id>]] it comes from. After the heading that names the idea, write a heading in the request's "
+    "language ('O que o sistema já cobre' in Portuguese, 'What the system already covers' in English) with a list of "
+    "these elements, each saying which part of the idea it expresses. Then write a second heading in the request's "
+    "language ('O que você precisaria acrescentar' in Portuguese, 'What you would have to add' in English) with a "
+    "list of the parts of the idea that no source covers, as the GM's own to write: these parts are the GM's idea, "
+    "not elements drawn from your own knowledge, so they carry no [[<passage id>]] or [[<record id>]], and you "
+    "invent no number, value or scale for them. If nothing in the sources is close to the idea, the one sentence "
+    "saying that nothing in the sources fits the request is the whole answer, with neither heading."
 )
 # Story 7.3: the opening words of the fit rules in `DRAFT_PROMPT`, which tell the test-mode fake model
 # (`models.fake.FIT_MARKER`) to fit a loot or encounter draft.
 FIT_RULES = "When the request is for loot"
+# Story 7.4: the opening words of the mechanics rules in `DRAFT_PROMPT`, which tell the test-mode fake model
+# (`models.fake.MECHANICS_MARKER`) to write an idea's mechanics.
+MECHANICS_RULES = "When the request describes an idea"
 # Story 7.3: the fixed query of a draft's guidance pass (`search.find_guidance`), in both languages of the library:
 # where the sources say what treasure fits a creature's strength and how hard an encounter is for a party. No scale, no
 # digit.
