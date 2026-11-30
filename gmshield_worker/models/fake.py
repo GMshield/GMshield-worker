@@ -69,6 +69,13 @@ turn (`<record id="…" …>`, read through `_DATA_BLOCK`) whose text holds `fak
 given, each with the fixed sentence `CONFLICT_SENTENCE`; none when no block holds it. `fake:refusal` and
 `fake:truncated` give no call and their stop, `fake:outage` fails, as for the records schema.
 
+Story 7.6 part A: when the balance check's schema (`BALANCE_TOOL`, as `lanes.balance.BALANCE_TITLE` names it) is bound
+as structured output, the answer is one call of it. When the checked content (the `<checked …>` element of the user
+turn) holds `fake:level` (`LEVEL`), the level is `FAKE_LEVEL`, the comparable ids are those of the record blocks (read
+through `_DATA_BLOCK`) whose text holds `fake:same` (`SAME`), in the order given, and the values are the fixed
+`BALANCE_VALUES` (one above, one within); otherwise there is no level, no id and no value. `fake:refusal`,
+`fake:truncated` and `fake:outage` work as for the rule check.
+
 Story 3.10: the earlier turns of a conversation (`<earlier-turn>` elements, as `lanes.answer.user_turn` writes them) are
 left out before anything is read from a user turn, so a directive or an id in an earlier question or answer neither
 changes the answer nor is cited: directives and cited ids come from the question and the passages only.
@@ -152,6 +159,17 @@ TO_ADD = "- O restante da ideia, sem número nem escala: fica por sua conta."
 CONFLICTS_TOOL = "rule_conflicts"
 CONFLICT = "fake:conflict"
 CONFLICT_SENTENCE = "A regra nova contradiz esta regra simulada."
+# Story 7.6 part A: the balance check's structured output, the line of the checked content that gives it a level, the
+# line of a record block that marks it of the same level, and the fake's fixed level and values.
+BALANCE_TOOL = "balance_check"
+LEVEL = "fake:level"
+SAME = "fake:same"
+FAKE_LEVEL = "nível falso"
+BALANCE_VALUES = (
+    {"name": "Bônus", "verdict": "above", "explanation": "Os registros do mesmo nível dão menos; este dá mais."},
+    {"name": "Custo", "verdict": "within", "explanation": "Dentro do que os registros do mesmo nível cobram."},
+)
+_CHECKED = re.compile(r"<checked [^>]*>(.*?)</checked>", re.DOTALL)
 # Story 3.10: an earlier turn of the conversation, as `lanes.answer.user_turn` writes it (its text escaped inside).
 _EARLIER_OPEN = "<earlier-turn>"
 _EARLIER_CLOSE = "</earlier-turn>"
@@ -231,6 +249,17 @@ def fake_conflicts(text: str) -> dict[str, Any]:
     rule check's are records) whose body holds `CONFLICT`, in order, each once."""
     ids = dict.fromkeys(record_id for record_id, body in _DATA_BLOCK.findall(text) if CONFLICT in body)
     return {"conflicts": [{"recordId": record_id, "disagreement": CONFLICT_SENTENCE} for record_id in ids]}
+
+
+def fake_balance(text: str) -> dict[str, Any]:
+    """The fake's balance check (Story 7.6 part A): `FAKE_LEVEL`, the ids of the record blocks of `text` whose body
+    holds `SAME` (in order, each once) and `BALANCE_VALUES` when the checked content holds `LEVEL`; no level, no id and
+    no value otherwise."""
+    checked = _CHECKED.search(text)
+    if checked is None or LEVEL not in checked.group(1):
+        return {"level": None, "comparableIds": [], "values": []}
+    ids = dict.fromkeys(record_id for record_id, body in _DATA_BLOCK.findall(text) if SAME in body)
+    return {"level": FAKE_LEVEL, "comparableIds": list(ids), "values": [dict(value) for value in BALANCE_VALUES]}
 
 
 def answer_text(
@@ -398,17 +427,18 @@ class FakeChatModel(BaseChatModel):
             yield from self._records(asked, response_id, words, anthropic=anthropic, digest=digest)
             return
 
-        if CONFLICTS_TOOL in tools:
-            yield from self._structured(
-                CONFLICTS_TOOL, fake_conflicts(asked), asked, response_id, words, anthropic=anthropic, digest=digest
-            )
-            return
-
-        if PROPOSAL_TOOL in tools:
-            yield from self._structured(
-                PROPOSAL_TOOL, fake_draft_proposal(asked), asked, response_id, words, anthropic=anthropic, digest=digest
-            )
-            return
+        # The one-call structured answers (Stories 5.3, 7.5, 7.6), each read from the user turn.
+        answers: dict[str, Callable[[str], Mapping[str, Any]]] = {
+            BALANCE_TOOL: fake_balance,
+            CONFLICTS_TOOL: fake_conflicts,
+            PROPOSAL_TOOL: fake_draft_proposal,
+        }
+        for tool, answer in answers.items():
+            if tool in tools:
+                yield from self._structured(
+                    tool, answer(asked), asked, response_id, words, anthropic=anthropic, digest=digest
+                )
+                return
 
         if TOOL in asked and READ_PASSAGES in tools and not results:
             ids = list(dict.fromkeys(_PASSAGE_ID.findall(asked)))

@@ -45,6 +45,11 @@ import re
 # input carries `rule` ({name, content}) in place of the question, it reads records by id, and its result carries
 # `conflicts` ([{recordId, disagreement}]). Only a backend at 1.29.0 creates one, so the minimum stays at 1.20.0 (deploy
 # order: backend, then worker, then frontend).
+# 1.30.0 (Story 7.6 part A): a `balance.check` job checks a GM's content against the records of its own type and of the
+# same level in its campaign's scope: its input carries `content` ({name, content}) and `recordType` in place of the
+# question, it reads records by id, and its result carries `level`, `comparableIds` and `values` ([{name, verdict,
+# explanation}]). Only a backend at 1.30.0 creates one, so the minimum stays at 1.20.0 (deploy order: backend, then
+# worker, then frontend).
 MINIMUM_BACKEND_CONTRACT_VERSION = "1.20.0"
 # The first contract with `PUT /internal/v1/index-recipe`: the worker states its index recipe at every check only to a
 # backend at least this new, and works as before with an older one (the minimum above stays).

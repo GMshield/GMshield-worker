@@ -84,6 +84,10 @@ content}` in place of the question (`question_input(raw, field="rule")`, kept as
 is the rule's name and content cut to `MAX_QUESTION`, which `lanes.conflict` searches rule records with
 (`rank_tiers` with `store.records_of("rule")`). It carries no `history`, `recordType` or `party`.
 
+Story 7.6 part A (internal contract 1.30.0): a `balance.check` input is a rule check's shape with `content: {name,
+content}` in place of `rule` (`question_input(raw, field="content")`, kept as `QuestionInput.content`) and a required
+`recordType`, which `lanes.balance` searches records of (`rank_tiers` with `store.records_of(record_type)`).
+
 Story 7.1 (internal contract 1.28.0): a question or draft input may carry `party`, the turn's frozen party size and
 level (`{"size": 4, "level": 5}`, each optional, at least one present). Retrieval never reads it; the answer and the
 draft put it in the user turn as data (`Party`). Absent (a backend before 1.28.0, or a campaign with neither value set),
@@ -242,8 +246,9 @@ class Party:
 
 @dataclass(frozen=True)
 class Rule:
-    """A rule check's rule (Story 7.5 part A, contract 1.29.0): its name and its text (its fields as `name: value`
-    lines, then its content), as the GM wrote them. Data for the model, never an instruction; never printed."""
+    """A rule check's rule (Story 7.5 part A, contract 1.29.0), or a balance check's content (Story 7.6 part A,
+    contract 1.30.0): its name and its text (its fields as `name: value` lines, then its content), as the GM wrote
+    them. Data for the model, never an instruction; never printed."""
 
     name: str = field(repr=False)
     content: str = field(repr=False)
@@ -258,7 +263,8 @@ class QuestionInput:
     None. `record_types` (Story 4.4 part B, contract 1.21.0) is the campaign's system's keys, to which every search
     that may answer records is limited; absent, None (nothing is limited). `party` (Story 7.1, contract 1.28.0) is the
     turn's frozen party size and level; absent, None. `rule` (Story 7.5 part A, contract 1.29.0) is a rule check's rule;
-    None for any other input. Retrieval reads `question` alone."""
+    None for any other input. `content` (Story 7.6 part A, contract 1.30.0) is a balance check's content, in the same
+    shape; None for any other input. Retrieval reads `question` alone."""
 
     owner: str
     tiers: tuple[TierScope, ...]
@@ -271,6 +277,7 @@ class QuestionInput:
     record_type_names: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     party: Party | None = None
     rule: Rule | None = field(default=None, repr=False)
+    content: Rule | None = field(default=None, repr=False)
 
     def named_types(self) -> list[tuple[str, str]]:
         """Story 5.3 part B: each of `record_types` (none when absent) with its name from `recordTypeNames`, the key
@@ -414,10 +421,13 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
     the same shape with `rule: {name, content}` (exactly those two strings: a name of 1 to `MAX_RULE_NAME` code points,
     not blank, and a content of at most `MAX_RULE_CONTENT`) in place of the text, kept as `rule`; its `question`, which
     retrieval reads, is the name and the content, cut to `MAX_QUESTION`. A rule check's input carries no `history`, no
-    `recordType` and no `party`."""
-    if field not in ("question", "query", "rule"):
+    `recordType` and no `party`. With `field="content"` (Story 7.6 part A) it is a balance check's input: the same
+    shape as a rule check's with `content: {name, content}` (the same limits) in place of `rule`, kept as `content`, and
+    `recordType`, required: the checked content's type key, the only type whose records it reads. It carries no
+    `history` and no `party`."""
+    if field not in ("question", "query", "rule", "content"):
         raise ValueError(field)
-    rule = _rule(raw.get("rule")) if field == "rule" else None
+    rule = _rule(raw.get(field)) if field in ("rule", "content") else None
     question = _rule_question(rule) if rule is not None else raw.get(field)
     longest = MAX_QUERY if field == "query" else MAX_QUESTION
     if not isinstance(question, str) or not 1 <= len(question) <= longest:
@@ -436,7 +446,9 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
         raise InputInvalid
     if field != "question" and "history" in raw:
         raise InputInvalid
-    if field != "query" and "recordType" in raw:
+    if field not in ("query", "content") and "recordType" in raw:
+        raise InputInvalid
+    if field == "content" and "recordType" not in raw:
         raise InputInvalid
     if field != "question" and "party" in raw:
         raise InputInvalid
@@ -454,7 +466,8 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
         record_types=_record_types(raw["recordTypes"]) if "recordTypes" in raw else None,
         record_type_names=_record_type_names(raw.get("recordTypeNames")),
         party=_party(raw["party"]) if "party" in raw else None,
-        rule=rule,
+        rule=rule if field == "rule" else None,
+        content=rule if field == "content" else None,
     )
 
 

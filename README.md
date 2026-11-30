@@ -615,6 +615,21 @@ lockfile and the production image:
   fake model answers one conflict (`CONFLICT_SENTENCE`) for each record block holding `fake:conflict`.
   `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.20.0 (only a 1.29.0 backend creates the kind). Deploy order: backend,
   worker, frontend.
+- **Check content's balance against content of the same level (Story 7.6 part A, `balance.check`, backend contract
+  1.30.0).** Registered in every mode (`lanes/balance.py`). The input is a rule check's shape with `content: {name,
+  content}` and a required `recordType` (`question_input(raw, field="content")`, kept as `QuestionInput.content`); the
+  records of that type near it are found and read as a rule check's (`conflict.find_records` with `record_type`, at
+  most 12 a tier and 24 in all). With none, the result is `{"level": null, "comparableIds": [], "values": []}` and no
+  model is called. Otherwise one strict structured call (`balance_schema`, title `balance_check`: `level` a string or
+  null, `comparableIds` an enum of the handed ids, `values` `[{name, verdict: within|above|below, explanation}]`); the
+  system message is `BALANCE_PROMPT`, instructions only with no scale, table or digit, the user turn the content (a
+  `<checked type="…">` element) and the records as escaped data inside the document delimiter, then a fixed task line.
+  The answer keeps a one-line level cut to 120 code points (blank is none, and then no id and no value), handed ids
+  once each, values with one-line names (120) and explanations (300), at most 12. The worker works out no level,
+  scale or range, and whether there are enough records for a verdict is the backend's. Failures as a rule check's.
+  The fake model answers the level `nível falso` when the checked content holds `fake:level`, each record block holding
+  `fake:same` as comparable, and two fixed values (one above, one within); otherwise no level.
+  `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.20.0. Deploy order: backend, worker, frontend.
 - **Models through LangGraph, with a switchable provider (Story 2.10, AD-18, backend contract 1.9.0).** The backend
   chooses the provider, model and tier of each attempt; the worker never chooses one and never falls back to another.
   - **Claim.** Every claim states `providers`: those the worker holds a key for (test mode: `azure-openai`,

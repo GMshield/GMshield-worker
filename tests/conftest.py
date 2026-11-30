@@ -75,7 +75,7 @@ import secrets
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -839,6 +839,41 @@ def conflict_result_valid(state: StandIn, job: StandInJob, result: object) -> bo
     return True
 
 
+def _one_line(text: object, longest: int) -> bool:
+    """A string of 1 to `longest` code points once trimmed, on one line (the backend's check of a one-line text)."""
+    if not isinstance(text, str):
+        return False
+    trimmed = text.strip()
+    return 1 <= len(trimmed) <= longest and not any(mark in trimmed for mark in "\n\r\u0085\u2028\u2029")
+
+
+def balance_result_valid(state: StandIn, job: StandInJob, result: object) -> bool:
+    """The backend's rules for a done `balance.check` (Story 7.6 part A, `BalanceCheckJobs.completed`): `level` null
+    or one line of 1 to 120 code points; `comparableIds` at most 24 distinct ids, each a record of the job's
+    `recordType` that the job's scope holds (a forged one refuses the whole result); `values` at most 12 objects of a
+    one-line `name` (1 to 120), a `verdict` within, above or below, and a one-line `explanation` (1 to 300)."""
+    if not isinstance(result, dict):
+        return False
+    level, ids, values = result.get("level"), result.get("comparableIds"), result.get("values")
+    if "level" not in result or (level is not None and not _one_line(level, 120)):
+        return False
+    if not isinstance(ids, list) or len(ids) > 24 or len(set(map(str, ids))) != len(ids):
+        return False
+    for record_id in ids:
+        record = state.records.get(record_id) if isinstance(record_id, str) else None
+        if record is None or record.type != job.input.get("recordType") or _tier_of(job, record.source) is None:
+            return False
+    if not isinstance(values, list) or len(values) > 12:
+        return False
+    return all(
+        isinstance(value, dict)
+        and _one_line(value.get("name"), 120)
+        and value.get("verdict") in ("within", "above", "below")
+        and _one_line(value.get("explanation"), 300)
+        for value in values
+    )
+
+
 def index_result_valid(result: object) -> bool:
     """The backend's rule for a done `index.change` (`IndexChanges.completed`): the recipe it was indexed with."""
     return (
@@ -868,13 +903,15 @@ def _outcome(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
     done = outcome["outcome"] == "done"
     if not _usage_valid(outcome.get("usage") or []):
         return problem(400, "request.invalid")
-    if done and job.kind == "ingestion" and not ingestion_result_valid(job, outcome.get("result")):
-        return problem(400, "job.result_invalid")
-    if done and job.kind == "index.change" and not index_result_valid(outcome.get("result")):
-        return problem(400, "job.result_invalid")
-    if done and job.kind == "content.draft" and not draft_result_valid(outcome.get("result")):
-        return problem(400, "job.result_invalid")
-    if done and job.kind == "rule.check" and not conflict_result_valid(state, job, outcome.get("result")):
+    result = outcome.get("result")
+    checks: dict[str, Callable[[], bool]] = {
+        "ingestion": lambda: ingestion_result_valid(job, result),
+        "index.change": lambda: index_result_valid(result),
+        "content.draft": lambda: draft_result_valid(result),
+        "rule.check": lambda: conflict_result_valid(state, job, result),
+        "balance.check": lambda: balance_result_valid(state, job, result),
+    }
+    if done and job.kind in checks and not checks[job.kind]():
         return problem(400, "job.result_invalid")
     job.outcomes.append(outcome)
     for item in outcome.get("usage") or []:
