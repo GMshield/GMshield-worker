@@ -407,6 +407,18 @@ lockfile and the production image:
   the system message, the search or a line (`answer.started` logs `party` as a boolean). Without it the messages are as
   before. Fitting loot and encounters to the party is Story 7.3. A backend before 1.28.0 sends none, so
   `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.20.0; deploy this worker first, then the backend, then the frontend.
+- **Loot and encounters that fit the party (Story 7.3; no contract, pipeline or recipe change).** `DRAFT_PROMPT` ends
+  with the fit rules (instructions only, no scale and no digit): for a loot or encounter request only, loot only of
+  items the sources tie to a creature of that strength, an encounter's difficulty in the system's own label by its own
+  rule for the `<party>`, one sentence and no label when the sources give no guidance, and a last "Base do ajuste" /
+  "Basis of the fit" section (the creature, the party's size and level or "não definido", the guidance's `[[id]]`).
+  `DraftJob.sources` runs one more `rank_tiers` pass after the draft's own search (`search.find_guidance` with the fixed
+  bilingual `draft.GUIDANCE_QUERY`, at most `GUIDANCE_LIMIT` passages per tier, passages only, no term resolution, the
+  same scope and grant) and merges the passages not handed already, each tier's after that tier's
+  (`retrieval.guidance_done`: counts and added ids). A failed guidance pass is logged (`draft.guidance_unavailable`) and
+  the draft goes on with its first sources. An answer searches as before. The fake model fits a loot or encounter draft
+  when its system message holds `FIT_MARKER`, citing the passages that hold `fake:guidance`. The guidance query's
+  vector is recorded in `tests/fixtures/retrieval/vectors.json`.
 - **Index an accepted material (Story 2.1, AD-10, backend contract 1.7.0 or later).** Every claim states the
   worker's `INDEX_RECIPE` (`retrieval/recipe.py`; bump it on any change to the model, the embedding input, the
   splitting or the keyword scheme): the backend re-indexes each source recorded under another one. From backend

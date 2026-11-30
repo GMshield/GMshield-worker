@@ -48,6 +48,13 @@ the request (the `<question>` element only, never the draft or the record types;
 for null), else "Rascunho simulado" with the first record type key of the user turn (`<record-type key="…">`), or null
 when it lists none. `fake:refusal` and `fake:truncated` give no call and their stop, as for the records schema.
 
+Story 7.3: when a draft's system message holds the fit rules (`FIT_MARKER`, the words that open them in
+`lanes.draft.DRAFT_PROMPT`) and the request (the `<question>` element) asks for loot or an encounter (`_FIT_REQUEST`: a
+word such as saque, tesouro, loot, treasure, encontro or encounter), the draft is fitted (`fit_text`): after its fields,
+one line citing each passage whose text holds `fake:guidance` (`GUIDANCE`), or `NO_GUIDANCE` when none does, then a
+`FIT_HEADING` section naming the request, the user turn's `<party>` (each unset value "não definido", the whole party
+"não definido" without one) and the guidance passages' ids. Any other draft, and a draft given no id, is as before.
+
 Story 3.10: the earlier turns of a conversation (`<earlier-turn>` elements, as `lanes.answer.user_turn` writes them) are
 left out before anything is read from a user turn, so a directive or an id in an earlier question or answer neither
 changes the answer nor is cited: directives and cited ids come from the question and the passages only.
@@ -106,6 +113,16 @@ MODEL_MARKER = "[[tier:model]]"
 # write a draft instead of an answer.
 DRAFT_MARKER = "You write a draft of game content"
 _CHUNK = 7
+# Story 7.3: the words that open the fit rules of a draft's system message (`lanes.draft.FIT_RULES`), the request words
+# of a loot or encounter draft, the passage line that marks treasure or difficulty guidance, the user turn's party
+# element (`lanes.answer.party_block`), and the fitted draft's texts.
+FIT_MARKER = "When the request is for loot"
+_FIT_REQUEST = re.compile(r"\b(?:saques?|tesouros?|loot|treasure|encontros?|encounters?)\b", re.IGNORECASE)
+GUIDANCE = "fake:guidance"
+_PARTY = re.compile(r'<party(?: size="([0-9]{1,6})")?(?: level="([0-9]{1,6})")?/>', re.ASCII)
+FIT_HEADING = "## Base do ajuste"
+NO_GUIDANCE = "As fontes não trazem orientação de tesouro nem de dificuldade: nenhum patamar, raridade ou dificuldade."
+UNSET = "não definido"
 # Story 3.10: an earlier turn of the conversation, as `lanes.answer.user_turn` writes it (its text escaped inside).
 _EARLIER_OPEN = "<earlier-turn>"
 _EARLIER_CLOSE = "</earlier-turn>"
@@ -193,17 +210,46 @@ def answer_text(
     return f"{sourced}\n\n{model}" if model_knowledge else sourced
 
 
-def draft_text(provider: str, ids: Sequence[str], *, model_knowledge: bool = False) -> str:
+def draft_text(provider: str, ids: Sequence[str], *, model_knowledge: bool = False, fit: str | None = None) -> str:
     """The fake's draft (Story 5.3 part A): a heading naming "Rascunho simulado (provider)", then one cited field per
     id in the order given (the backend's tier order, campaign first), with no tier marker; without any id, one sentence
-    saying nothing fits. With `model_knowledge`, a last paragraph opened by `MODEL_MARKER`, uncited, as `answer_text`
-    adds it; with no id, only that paragraph."""
+    saying nothing fits. Story 7.3: a fitted draft's `fit` (`fit_text`) follows its fields. With `model_knowledge`, a
+    last paragraph opened by `MODEL_MARKER`, uncited, as `answer_text` adds it; with no id, only that paragraph."""
     model = f"{MODEL_MARKER}Conhecimento do modelo simulado ({provider}): em geral, assim se faz."
     if not ids:
         return model if model_knowledge else f"Rascunho simulado ({provider}): nada nas fontes serve para este pedido."
     fields = "\n".join(f"- Elemento {number}: da fonte ✓[[{source}]]" for number, source in enumerate(ids, 1))
     drafted = f"## Rascunho simulado ({provider})\n\n{fields}\n\nFim."
+    if fit is not None:
+        drafted = f"{drafted}\n\n{fit}"
     return f"{drafted}\n\n{model}" if model_knowledge else drafted
+
+
+def fit_text(request: str, guidance: Sequence[str], size: str | None, level: str | None) -> str:
+    """The fit of a loot or encounter draft (Story 7.3): a line citing each guidance passage (or `NO_GUIDANCE` without
+    one), then the `FIT_HEADING` section: the request as the creature, the party (`UNSET` for an unset value, or for the
+    whole party without one) and the guidance ids."""
+    cited = " ".join(f"✓[[{passage_id}]]" for passage_id in guidance)
+    lead = f"Ajuste simulado: conforme a orientação das fontes {cited}" if guidance else NO_GUIDANCE
+    party = UNSET if size is None and level is None else f"{size or UNSET} jogadores, nível {level or UNSET}"
+    sources = cited or "nenhuma"
+    creature = " ".join(request.split())
+    return f"{lead}\n\n{FIT_HEADING}\n\n- Criatura: {creature}\n- Grupo: {party}\n- Orientação: {sources}"
+
+
+def fitted(system: str, asked: str, given: str) -> str | None:
+    """Story 7.3: the fit of this draft (`fit_text`) when its system message holds `FIT_MARKER` and its request asks
+    for loot or an encounter; None otherwise."""
+    if FIT_MARKER not in system:
+        return None
+    request = _QUESTION.search(asked)
+    wanted = html.unescape(request.group(1)) if request is not None else ""
+    if _FIT_REQUEST.search(wanted) is None:
+        return None
+    guidance = [passage_id for passage_id, body in _RECORD_BLOCK.findall(given) if GUIDANCE in body]
+    party = _PARTY.search(asked)
+    size, level = (party.group(1), party.group(2)) if party is not None else (None, None)
+    return fit_text(wanted, list(dict.fromkeys(guidance)), size, level)
 
 
 def _sourced_text(provider: str, ids: Sequence[str], tiers: Mapping[str, str] | None) -> str:
@@ -308,7 +354,8 @@ class FakeChatModel(BaseChatModel):
         model_knowledge = MODEL_MARKER in system
         cited = list(dict.fromkeys(_PASSAGE_ID.findall(given)))
         if DRAFT_MARKER in system:
-            text = draft_text(self.provider, cited, model_knowledge=model_knowledge)
+            fit = fitted(system, asked, given)
+            text = draft_text(self.provider, cited, model_knowledge=model_knowledge, fit=fit)
         else:
             text = answer_text(self.provider, cited, tiers, model_knowledge=model_knowledge)
         if REFUSAL in asked:

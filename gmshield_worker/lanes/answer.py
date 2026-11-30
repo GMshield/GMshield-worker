@@ -268,6 +268,20 @@ class AnswerJob:
         del job, checked, model, text, cancel, log
         return Outcome.done()
 
+    def sources(self, job: ClaimedJob, checked: search.QuestionInput, log: TraceLog) -> search.Sources:
+        """The passages and records handed to the model (`search.find_sources`, terms and records included). Story 7.3:
+        a draft adds its guidance pass (`lanes.draft.DraftJob.sources`); an answer's are unchanged."""
+        return search.find_sources(
+            job,
+            checked,
+            embedder=self.embedder,
+            stores=self.stores,
+            reader=self.api,
+            log=log,
+            record_reader=self.api,
+            resolver=self.api,
+        )
+
     def __call__(self, job: ClaimedJob, cancel: threading.Event, /) -> Outcome:
         log = TraceLog(self.unit, job.trace_id)
         job_id = str(job.job_id)
@@ -368,16 +382,7 @@ class AnswerJob:
             log.warn("answer.failed", jobId=job_id, provider=choice.provider, code=unavailable.code, retry=False)
             return Outcome.failed(unavailable.code, retry=False)
         try:
-            sources = search.find_sources(
-                job,
-                checked,
-                embedder=self.embedder,
-                stores=self.stores,
-                reader=self.api,
-                log=log,
-                record_reader=self.api,
-                resolver=self.api,
-            )
+            sources = self.sources(job, checked, log)
         except search.SearchFailed as failed:
             error_type = type(failed.__cause__).__name__ if failed.__cause__ is not None else type(failed).__name__
             log.warn("answer.failed", jobId=job_id, code=failed.code, retry=failed.retry, errorType=error_type)

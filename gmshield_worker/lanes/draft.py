@@ -23,6 +23,16 @@ the turn's model knowledge is on, `DRAFT_MODEL_KNOWLEDGE_RULE` (the draft's word
 paragraph opened by `[[tier:model]]` after the draft, the only tier marker allowed. Its opening words are
 `models.fake.DRAFT_MARKER`, which tells the test-mode fake model to write a draft. Nothing is written to the library.
 
+Story 7.3 (no contract change), the fit: `DRAFT_PROMPT` ends with the fit rules (opened by `FIT_RULES`, the words of
+`models.fake.FIT_MARKER`), instructions only, with no scale and no digit. They apply only to a loot or encounter
+request: loot only of items the sources tie to a creature of that strength, an encounter's difficulty in the system's
+own label by its own rule for the `<party>` of the user turn, one sentence and no label when the sources give no such
+guidance, and a last "Base do ajuste" / "Basis of the fit" section (the creature, the party's size and level or "não
+definido", the guidance's `[[<id>]]`). The party stays the user turn's data (`PARTY_RULE`), never a source. To find the
+guidance, `DraftJob.sources` runs one more search after the answer's (`search.find_guidance` with `GUIDANCE_QUERY`, a
+fixed bilingual query) and merges its passages into the draft's, deduplicated, under the same scope and grant; a failed
+guidance pass leaves the draft its first sources (`GUIDANCE_UNAVAILABLE`). An answer searches as before.
+
 Story 5.3 part B (internal contract 1.26.0), the proposal: once a draft has streamed to its plain end (not stopped, not
 failed, no batch refused: `AnswerJob.finished`), one more model call says what it is.
 
@@ -82,8 +92,36 @@ DRAFT_PROMPT = (
     "GM's own records), system (the game system's books) or other (the GM's other materials). When sources of "
     "different tiers give the same thing differently, use the campaign tier's version only and offer no "
     "alternative. Write no [[tier:...]] marker. Write in the language of the request. If nothing in the sources "
-    "fits the request, say so in one sentence and add nothing else."
+    "fits the request, say so in one sentence and add nothing else. "
+    # Story 7.3: the fit rules, instructions only (no scale, no table, no digit: the sources hold those).
+    "When the request is for loot (treasure, or items a creature carries or drops) or for an encounter, also follow "
+    "the fit rules below; for any other request, ignore them and write nothing about them. Loot: use only items that "
+    "the sources tie to a creature of that strength (its challenge, level or tier, as the system names it), and never "
+    "an item above that strength. Encounter: state its difficulty for the GM's party with the system's own difficulty "
+    "label, worked out by the system's own difficulty rule as the sources give it, from the party's size and level in "
+    "the user's message. Take every tier, rarity, difficulty rule and label from the sources only, and invent no "
+    "scale. If the sources give no guidance on treasure for a creature's strength or on encounter difficulty, write "
+    "one sentence saying so, and give no tier, rarity or difficulty label. The last part of such a draft itself, "
+    "before anything else you may be allowed to add after the draft, is a heading in the request's language "
+    "('Base do ajuste' in Portuguese, 'Basis of the fit' in English) followed by a list naming the creature, the "
+    "party's size and level ('não definido', in English 'not set', for each of them the user's message does not "
+    "hold), and the [[<passage id>]] or [[<record id>]] of each source that gave the treasure or difficulty "
+    "guidance. When nothing in the sources fits the request, the one sentence saying so is still the whole answer, "
+    "with no such heading."
 )
+# Story 7.3: the opening words of the fit rules in `DRAFT_PROMPT`, which tell the test-mode fake model
+# (`models.fake.FIT_MARKER`) to fit a loot or encounter draft.
+FIT_RULES = "When the request is for loot"
+# Story 7.3: the fixed query of a draft's guidance pass (`search.find_guidance`), in both languages of the library:
+# where the sources say what treasure fits a creature's strength and how hard an encounter is for a party. No scale, no
+# digit.
+GUIDANCE_QUERY = (
+    "Tesouro e itens mágicos conforme o nível de desafio, o nível ou o patamar da criatura; dificuldade de um encontro "
+    "conforme o tamanho e o nível do grupo. Treasure and magic items by a creature's challenge rating, level or tier; "
+    "encounter difficulty by the party's size and level."
+)
+# Story 7.3: the line of a guidance pass that failed; the draft goes on with the sources it found.
+GUIDANCE_UNAVAILABLE = "draft.guidance_unavailable"
 
 # Added after `DRAFT_PROMPT` only when the turn's model knowledge is on (the input's `modelKnowledge`), as
 # `lanes.answer.MODEL_KNOWLEDGE_RULE` is for an answer, but worded for a draft. Instructions only, like the rest.
@@ -123,6 +161,26 @@ class DraftJob(AnswerJob):
     def instructions(self, model_knowledge: bool, history: bool, party: bool = False) -> str:
         """The system message for this input: a draft's (`draft_prompt`)."""
         return draft_prompt(model_knowledge, history, party)
+
+    def sources(self, job: ClaimedJob, checked: search.QuestionInput, log: TraceLog) -> search.Sources:
+        """Story 7.3: the answer's sources, then the guidance pass (`search.find_guidance` with `GUIDANCE_QUERY`) merged
+        into them under the same scope and grant. A guidance pass that fails is logged (`GUIDANCE_UNAVAILABLE`, its
+        code and retry flag) and the draft goes on with the sources it found: the guidance only sharpens a draft."""
+        found = super().sources(job, checked, log)
+        try:
+            return search.find_guidance(
+                job,
+                checked,
+                GUIDANCE_QUERY,
+                found,
+                embedder=self.embedder,
+                stores=self.stores,
+                reader=self.api,
+                log=log,
+            )
+        except search.SearchFailed as failed:
+            log.warn(GUIDANCE_UNAVAILABLE, jobId=str(job.job_id), code=failed.code, retry=failed.retry)
+            return found
 
     def finished(
         self,

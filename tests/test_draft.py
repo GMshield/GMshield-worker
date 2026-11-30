@@ -18,24 +18,28 @@ from __future__ import annotations
 import base64
 import json
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import httpx
 import httpx2
 import openai
 import pytest
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from qdrant_client import QdrantClient
 
 from gmshield_worker.backend.client import ClaimedJob, JobsApi, Outcome
 from gmshield_worker.lanes import answer, draft, handlers
 from gmshield_worker.log import TraceLog, new_trace_id
 from gmshield_worker.models import documents, fake
 from gmshield_worker.models.fake import FakeChatModel
-from gmshield_worker.retrieval import search
+from gmshield_worker.retrieval import embedding, keywords, search, store
 from gmshield_worker.settings import PROVIDERS, check_settings
 from tests import retrieval_fixtures
-from tests.conftest import StandIn, log_lines
+from tests.conftest import StandIn, StandInPassage, log_lines
 from tests.test_answer import (
     ASKED,
     CAMPAIGN_RECORDS,
@@ -220,7 +224,8 @@ def test_a_draft_streams_under_a_heading_in_numbered_batches_citing_given_ids_an
     assert text.startswith(f"## Rascunho simulado ({provider})\n\n")
     assert "[[" not in text
     passages = [request for request in stand_in.requests if request["path"].endswith("/passages")]
-    read_ids = set(json.loads(passages[-1]["body"])["ids"])
+    # Story 7.3: the draft's sources, then its guidance pass's passages not handed already.
+    read_ids = {passage_id for request in passages for passage_id in json.loads(request["body"])["ids"]}
     cited = [event["passageId"] for event in events if event["type"] == "citation"]
     assert cited
     assert set(cited) <= read_ids
@@ -862,3 +867,355 @@ def test_an_approved_key_is_proposed_and_logged_as_approved(
     line = next(line for line in log_lines(out) if line["event"] == "draft.proposed")
     assert line["recordType"] == "approved"
     assert "talento" not in out
+
+
+# ---- Story 7.3: loot and encounters that fit the party
+
+# A small library of its own: goblin stats, a tavern and fillers under one source, two guidance passages (each holding
+# `fake:guidance`) under another. Every embedding is one of two vectors: the guidance query and the guidance passages
+# get `GUIDE_VECTOR`, everything else `OTHER_VECTOR`, and no request shares a word with a guidance passage, so a
+# request alone never finds the guidance (the first pass hands the other `search.LIMIT` passages) and only the guidance
+# pass does.
+FIT_SOURCE = "019a0000-0000-7000-8000-0000000073e1"
+GUIDE_SOURCE = "019a0000-0000-7000-8000-0000000073e2"
+GOBLIN = "019a0000-0000-7000-8000-000000007301"
+TAVERN = "019a0000-0000-7000-8000-000000007302"
+TREASURE = "019a0000-0000-7000-8000-000000007311"
+DIFFICULTY = "019a0000-0000-7000-8000-000000007312"
+FILLERS = [f"019a0000-0000-7000-8000-0000000073{number:02x}" for number in range(0x21, 0x27)]
+FIT_PASSAGES: dict[str, tuple[str, str]] = {
+    GOBLIN: (FIT_SOURCE, "Goblin saque: pequeno humanoide, cimitarra e arco curto."),
+    TAVERN: (FIT_SOURCE, "Uma taverna no porto: o Javali Manco."),
+    **{filler: (FIT_SOURCE, f"Goblin saque pilha {number}.") for number, filler in enumerate(FILLERS, 1)},
+    TREASURE: (GUIDE_SOURCE, "fake:guidance Treasure by challenge rating: a creature's tier sets its magic items."),
+    DIFFICULTY: (
+        GUIDE_SOURCE,
+        "fake:guidance Encounter difficulty by the party's size and level: Low, Moderate, High.",
+    ),
+}
+GUIDANCE_IDS = [TREASURE, DIFFICULTY]
+OTHER_VECTOR = [0.0, 1.0] + [0.0] * (embedding.DIMENSIONS - 2)
+GUIDE_VECTOR = [1.0] + [0.0] * (embedding.DIMENSIONS - 1)
+LOOT = "Saque goblin"
+ENCOUNTER = "Encontro goblin"
+OTHER_DRAFT = "Uma taverna"
+FIT_TIERS = [tier("system", [FIT_SOURCE, GUIDE_SOURCE])]
+
+
+def fit_ollama(request: httpx.Request) -> httpx.Response:
+    body = json.loads(request.content)
+    guidance = embedding.query_input(draft.GUIDANCE_QUERY)
+    vectors = [GUIDE_VECTOR if text == guidance else OTHER_VECTOR for text in body["input"]]
+    return httpx.Response(200, json={"model": body["model"], "embeddings": vectors})
+
+
+def fit_library(passages_by_id: dict[str, tuple[str, str]]) -> QdrantClient:
+    """The passages indexed for the owner: those holding `fake:guidance` under `GUIDE_VECTOR`, the rest under
+    `OTHER_VECTOR`."""
+    client = QdrantClient(":memory:")
+    passages = store.PassageStore(client)
+    passages.ensure_collection()
+    passages.upsert(
+        [
+            store.Point(
+                passage_id,
+                GUIDE_VECTOR if fake.GUIDANCE in text else OTHER_VECTOR,
+                keywords.keyword_vector(text, KEY),
+                OWNER,
+                source,
+                "rulebook",
+                1,
+                None,
+            )
+            for passage_id, (source, text) in passages_by_id.items()
+        ]
+    )
+    return client
+
+
+@pytest.fixture(scope="module")
+def fit_lib() -> QdrantClient:
+    return fit_library(FIT_PASSAGES)
+
+
+# More guidance passages in one tier than a guidance pass hands (`search.GUIDANCE_LIMIT`).
+EXTRA_GUIDANCE = [f"019a0000-0000-7000-8000-0000000073{number:02x}" for number in range(0x13, 0x17)]
+MANY_GUIDANCE: dict[str, tuple[str, str]] = {
+    **FIT_PASSAGES,
+    **{
+        passage_id: (GUIDE_SOURCE, f"fake:guidance Treasure by challenge rating, table part {number}.")
+        for number, passage_id in enumerate(EXTRA_GUIDANCE, 1)
+    },
+}
+# A campaign tier of its own: `search.LIMIT` passages a request finds, and one guidance passage it does not.
+CAMPAIGN_SOURCE = "019a0000-0000-7000-8000-0000000073e3"
+CAMPAIGN_OWN = [f"019a0000-0000-7000-8000-0000000073{number:02x}" for number in range(0x31, 0x31 + search.LIMIT)]
+CAMPAIGN_GUIDANCE = "019a0000-0000-7000-8000-000000007341"
+TWO_TIERS: dict[str, tuple[str, str]] = {
+    **FIT_PASSAGES,
+    **{
+        passage_id: (CAMPAIGN_SOURCE, f"Goblin saque da campanha {number}.")
+        for number, passage_id in enumerate(CAMPAIGN_OWN, 1)
+    },
+    CAMPAIGN_GUIDANCE: (CAMPAIGN_SOURCE, "fake:guidance House rule: treasure by challenge rating stays modest."),
+}
+
+
+def fit_run(
+    stand_in: StandIn,
+    client: QdrantClient,
+    request: str,
+    *,
+    tiers: list[dict[str, Any]] | None = None,
+    party: dict[str, int] | None = None,
+    model_knowledge: bool | None = None,
+    passages: dict[str, tuple[str, str]] = FIT_PASSAGES,
+) -> tuple[ClaimedJob, Outcome]:
+    job = claimed(stand_in, request, tiers or FIT_TIERS, party=party, model_knowledge=model_knowledge)
+    for passage_id, (source, text) in passages.items():
+        stand_in.passages[passage_id] = StandInPassage(source, text, ["Ajuste"], 1)
+
+    @contextmanager
+    def opened() -> Iterator[store.PassageStore]:
+        yield store.PassageStore(client)
+
+    embedder = embedding.Embedder("http://stand-in-ollama:11434", transport=httpx.MockTransport(fit_ollama))
+    outcome = draft.DraftJob(JobsApi(stand_in.url, CREDENTIAL), embedder, opened, FAKE)(job, threading.Event())
+    JobsApi(stand_in.url, CREDENTIAL).report(job, outcome)
+    return job, outcome
+
+
+def basis_of(text: str) -> str:
+    assert text.count(fake.FIT_HEADING) == 1, text
+    return text[text.index(fake.FIT_HEADING) :]
+
+
+def cited_after(events: list[dict[str, Any]], offset: int) -> list[str]:
+    return [event["passageId"] for event in events if event["type"] == "citation" and event["offset"] >= offset]
+
+
+def test_the_fit_rules_are_instructions_only_with_no_digit_and_open_with_the_fake_models_fit_marker() -> None:
+    prompt = draft.DRAFT_PROMPT
+    assert draft.FIT_RULES == fake.FIT_MARKER
+    assert prompt.count(fake.FIT_MARKER) == 1
+    rules = prompt[prompt.index(fake.FIT_MARKER) :]
+    for said in (
+        "loot",
+        "encounter",
+        "for any other request, ignore them",
+        "use only items that the sources tie to a creature of that strength",
+        "its challenge, level or tier, as the system names it",
+        "never an item above that strength",
+        "the system's own difficulty label",
+        "the system's own difficulty rule as the sources give it",
+        "the party's size and level in the user's message",
+        "invent no scale",
+        "write one sentence saying so, and give no tier, rarity or difficulty label",
+        "'Base do ajuste' in Portuguese, 'Basis of the fit' in English",
+        "The last part of such a draft itself, before anything else you may be allowed to add after the draft",
+        "When nothing in the sources fits the request, the one sentence saying so is still the whole answer",
+        "with no such heading",
+        "'não definido'",
+        "[[<passage id>]] or [[<record id>]] of each source that gave the treasure or difficulty guidance",
+    ):
+        assert said in rules, said
+    # No scale, table or formula: not a digit anywhere in the prompt, nor in the guidance query.
+    assert not any(character.isdigit() for character in prompt)
+    assert not any(character.isdigit() for character in draft.GUIDANCE_QUERY)
+    assert fake.FIT_MARKER not in answer.SYSTEM_PROMPT
+    assert fake.FIT_MARKER not in draft.DRAFT_MODEL_KNOWLEDGE_RULE
+
+
+def test_goblin_loot_for_a_party_of_four_at_level_three_cites_the_guidance_the_second_pass_found_in_its_basis(
+    stand_in: StandIn, fit_lib: QdrantClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job, outcome = fit_run(stand_in, fit_lib, LOOT, party={"size": 4, "level": 3})
+
+    assert proposed(outcome)
+    events = every_event(stand_in, job)
+    text = text_of(events)
+    basis = basis_of(text)
+    assert "- Criatura: Saque goblin" in basis
+    assert "- Grupo: 4 jogadores, nível 3" in basis
+    assert fake.NO_GUIDANCE not in text
+    assert sorted(cited_after(events, text.index(fake.FIT_HEADING))) == GUIDANCE_IDS
+    assert GOBLIN in [event["passageId"] for event in events if event["type"] == "citation"]
+    # The first pass alone never finds the guidance; the guidance pass reads it in one more call, nothing read twice.
+    reads = [json.loads(item["body"])["ids"] for item in stand_in.requests if item["path"].endswith("/passages")]
+    assert len(reads) == 2
+    assert not set(GUIDANCE_IDS) & set(reads[0])
+    assert sorted(reads[1]) == sorted(GUIDANCE_IDS)
+    lines = log_lines(capsys.readouterr().out)
+    done = next(line for line in lines if line["event"] == "retrieval.guidance_done")
+    assert done["added"] == 2
+    assert isinstance(done["ids"], list)
+    assert sorted(done["ids"]) == GUIDANCE_IDS
+    assert next(line for line in lines if line["event"] == "answer.started")["passages"] == search.LIMIT + 2
+
+
+def test_an_encounter_for_a_party_of_four_at_level_five_states_the_party_and_cites_the_difficulty_rule(
+    stand_in: StandIn, fit_lib: QdrantClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[BaseMessage]] = []
+    model = recording(seen)
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    job, outcome = fit_run(stand_in, fit_lib, ENCOUNTER, party={"size": 4, "level": 5})
+
+    assert proposed(outcome)
+    events = every_event(stand_in, job)
+    text = text_of(events)
+    assert "- Grupo: 4 jogadores, nível 5" in basis_of(text)
+    assert DIFFICULTY in cited_after(events, text.index(fake.FIT_HEADING))
+    # The party is the user turn's data, never a source: one element, inside the delimiter, never in the system message.
+    system = [str(message.content) for message in seen[0] if isinstance(message, SystemMessage)]
+    assert system == [f"{draft.DRAFT_PROMPT} {answer.PARTY_RULE}"]
+    user = str(next(message for message in seen[0] if isinstance(message, HumanMessage)).content)
+    assert user.count('<party size="4" level="5"/>') == 1
+    assert user.index("<party") < user.index(documents.DOCUMENTS_CLOSE)
+    # The guidance reaches the model as the other passages do: escaped data blocks of their tier, inside the delimiter.
+    for passage_id in GUIDANCE_IDS:
+        assert user.index(f'<passage id="{passage_id}" tier="system"') < user.index(documents.DOCUMENTS_CLOSE)
+
+
+def test_with_no_guidance_in_the_sources_the_draft_says_so_and_gives_no_label(
+    stand_in: StandIn, fit_lib: QdrantClient
+) -> None:
+    job, outcome = fit_run(stand_in, fit_lib, LOOT, tiers=[tier("system", [FIT_SOURCE])], party={"size": 4, "level": 3})
+
+    assert proposed(outcome)
+    events = every_event(stand_in, job)
+    text = text_of(events)
+    assert fake.NO_GUIDANCE in text
+    basis = basis_of(text)
+    assert "- Orientação: nenhuma" in basis
+    assert cited_after(events, text.index(fake.FIT_HEADING)) == []
+    assert not set(GUIDANCE_IDS) & {event.get("passageId") for event in events}
+
+
+@pytest.mark.parametrize(
+    ("party", "said"),
+    [(None, "- Grupo: não definido"), ({"level": 3}, "- Grupo: não definido jogadores, nível 3")],
+)
+def test_with_the_party_not_set_the_draft_is_written_and_its_basis_says_so(
+    stand_in: StandIn, fit_lib: QdrantClient, party: dict[str, int] | None, said: str
+) -> None:
+    job, outcome = fit_run(stand_in, fit_lib, LOOT, party=party)
+
+    assert proposed(outcome)
+    events = every_event(stand_in, job)
+    text = text_of(events)
+    assert text.startswith("## Rascunho simulado (azure-openai)")
+    assert said in basis_of(text)
+    assert sorted(cited_after(events, text.index(fake.FIT_HEADING))) == GUIDANCE_IDS
+
+
+def test_another_draft_keeps_the_drafts_behaviour_with_no_basis_section(
+    stand_in: StandIn, fit_lib: QdrantClient
+) -> None:
+    job, outcome = fit_run(stand_in, fit_lib, OTHER_DRAFT, party={"size": 4, "level": 3})
+
+    assert proposed(outcome)
+    text = text_of(every_event(stand_in, job))
+    assert text.startswith("## Rascunho simulado (azure-openai)\n\n")
+    assert fake.FIT_HEADING not in text
+    assert fake.NO_GUIDANCE not in text
+    assert text.rstrip().endswith("Fim.")
+
+
+def test_the_model_paragraph_still_comes_last_after_the_basis_with_model_knowledge_on(
+    stand_in: StandIn, fit_lib: QdrantClient
+) -> None:
+    job, outcome = fit_run(stand_in, fit_lib, LOOT, party={"size": 4, "level": 3}, model_knowledge=True)
+
+    assert proposed(outcome)
+    events = every_event(stand_in, job)
+    text = text_of(events)
+    marks = [event for event in events if event["type"] == "tier"]
+    assert [mark["tier"] for mark in marks] == ["model"]
+    assert text.index(fake.FIT_HEADING) < marks[0]["offset"]
+
+
+def test_a_failed_guidance_pass_leaves_the_draft_its_first_sources(
+    stand_in: StandIn, fit_lib: QdrantClient, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def failing(*_args: Any, **_kwargs: Any) -> search.Sources:
+        raise search.SearchFailed(search.STORE_UNAVAILABLE, retry=True)
+
+    monkeypatch.setattr(search, "find_guidance", failing)
+    job, outcome = fit_run(stand_in, fit_lib, LOOT, party={"size": 4, "level": 3})
+
+    assert proposed(outcome)
+    text = text_of(every_event(stand_in, job))
+    assert fake.NO_GUIDANCE in text
+    lines = log_lines(capsys.readouterr().out)
+    warned = [line for line in lines if line["event"] == draft.GUIDANCE_UNAVAILABLE]
+    assert [(line["code"], line["retry"]) for line in warned] == [(search.STORE_UNAVAILABLE, True)]
+
+
+def test_an_answer_runs_no_guidance_pass(
+    stand_in: StandIn, fit_lib: QdrantClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    serve_fixtures(stand_in)
+    for passage_id, (source, text) in FIT_PASSAGES.items():
+        stand_in.passages[passage_id] = StandInPassage(source, text, ["Ajuste"], 1)
+    job_input = question_input(LOOT, FIT_TIERS)
+    job_id = stand_in.offer(answer.KIND, job_input, new_trace_id(), model=model_of("azure-openai"))
+    claim = JobsApi(stand_in.url, CREDENTIAL, providers=PROVIDERS).claim(UUID(job_id), new_trace_id())
+    assert claim.job is not None
+
+    @contextmanager
+    def opened() -> Iterator[store.PassageStore]:
+        yield store.PassageStore(fit_lib)
+
+    embedder = embedding.Embedder("http://stand-in-ollama:11434", transport=httpx.MockTransport(fit_ollama))
+    outcome = answer.AnswerJob(JobsApi(stand_in.url, CREDENTIAL), embedder, opened, FAKE)(claim.job, threading.Event())
+
+    assert outcome == Outcome.done()
+    text = text_of(every_event(stand_in, claim.job))
+    assert fake.FIT_HEADING not in text
+    assert not any(line["event"] == "retrieval.guidance_done" for line in log_lines(capsys.readouterr().out))
+
+
+def test_a_guidance_pass_hands_at_most_its_limit_per_tier(
+    stand_in: StandIn, capsys: pytest.CaptureFixture[str]
+) -> None:
+    guidance = [*GUIDANCE_IDS, *EXTRA_GUIDANCE]
+    assert len(guidance) > search.GUIDANCE_LIMIT
+
+    _, outcome = fit_run(
+        stand_in, fit_library(MANY_GUIDANCE), LOOT, party={"size": 4, "level": 3}, passages=MANY_GUIDANCE
+    )
+
+    assert proposed(outcome)
+    reads = [json.loads(item["body"])["ids"] for item in stand_in.requests if item["path"].endswith("/passages")]
+    assert len(reads) == 2
+    assert len(reads[1]) == search.GUIDANCE_LIMIT
+    assert set(reads[1]) <= set(guidance)
+    done = next(line for line in log_lines(capsys.readouterr().out) if line["event"] == "retrieval.guidance_done")
+    assert done["added"] == search.GUIDANCE_LIMIT
+
+
+def test_each_tiers_guidance_comes_after_that_tiers_own_passages_in_the_user_turn(
+    stand_in: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[BaseMessage]] = []
+    model = recording(seen)
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    tiers = [tier("campaign", [CAMPAIGN_SOURCE]), *FIT_TIERS]
+
+    _, outcome = fit_run(
+        stand_in, fit_library(TWO_TIERS), LOOT, tiers=tiers, party={"size": 4, "level": 3}, passages=TWO_TIERS
+    )
+
+    assert proposed(outcome)
+    user = str(next(message for message in seen[0] if isinstance(message, HumanMessage)).content)
+    order = [block.split('"')[0] for block in user.split('<passage id="')[1:]]
+    kinds = []
+    for passage_id in order:
+        source, text = TWO_TIERS[passage_id]
+        own_tier = "campaign" if source == CAMPAIGN_SOURCE else "system"
+        kinds.append(f"{own_tier} {'guidance' if fake.GUIDANCE in text else 'own'}")
+    assert list(dict.fromkeys(kinds)) == ["campaign own", "campaign guidance", "system own", "system guidance"]
+    assert kinds == sorted(kinds, key=["campaign own", "campaign guidance", "system own", "system guidance"].index)
+    assert CAMPAIGN_GUIDANCE in order
+    assert set(GUIDANCE_IDS) <= set(order)

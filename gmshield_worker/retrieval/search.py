@@ -84,6 +84,13 @@ level (`{"size": 4, "level": 5}`, each optional, at least one present). Retrieva
 draft put it in the user turn as data (`Party`). Absent (a backend before 1.28.0, or a campaign with neither value set),
 it is None.
 
+Story 7.3 (no contract change), a draft only (`find_guidance`, called by `lanes.draft.DraftJob`): once its sources are
+found, one more `rank_tiers` pass over the same input (the same scope, under the same grant) with a fixed query in place
+of the request, at most `GUIDANCE_LIMIT` passages per tier, no records and no term resolution (the backend resolves the
+turn's own question, never this query). The ids it finds that were not handed already are read in one more call to
+`POST …/passages` and merged into the passages, each tier's after that tier's (`retrieval.guidance_done` carries the
+counts and the added ids). The query is the caller's; nothing here works out what guidance means.
+
 Failures (`SearchFailed`): Ollama `retrieval.embedding_unavailable` and Qdrant `retrieval.store_unavailable`, both
 retryable (nothing has been sent yet); a question the model refuses as too long `retrieval.question_too_long`; a refusal
 of the backend (4xx) its own code (`scope.passage_refused`, ...), or `retrieval.passages_refused` when it names none,
@@ -168,6 +175,9 @@ TERMS_BUDGET_SECONDS = 1.0
 # finds at most, so the prompt holds no more record blocks than before.
 MAX_TERM_RECORDS = 100
 RESOLVED_LIMIT = RECORD_LIMIT * 3
+# Story 7.3: the most passages a draft's guidance pass ranks per tier (`find_guidance`), half an answer's `LIMIT`, so
+# the guidance adds at most that many passages per tier to the draft's prompt.
+GUIDANCE_LIMIT = LIMIT // 2
 # Story 4.6: the line of a term resolution that gave nothing to use (timeout, refusal, failure, an older backend).
 TERMS_UNAVAILABLE = "answer.terms_unavailable"
 # Story 5.5 part A: the line of an overriding artifact's read that failed; the records then answer without the mark.
@@ -1021,6 +1031,62 @@ def find_sources(
         **timings.spent,
     )
     return Sources(handed, records)
+
+
+def find_guidance(
+    job: ClaimedJob,
+    checked: QuestionInput,
+    query: str,
+    found: Sources,
+    *,
+    embedder: Embedder,
+    stores: StoreFactory,
+    reader: PassageReader,
+    log: TraceLog,
+    clock: Callable[[], float] = time.monotonic,
+) -> Sources:
+    """Story 7.3: `found` with the passages a second pass finds for `query` (`rank_tiers` over the same scope, at most
+    `GUIDANCE_LIMIT` per tier, passages only, no term resolution), as the module says: each id not handed already is
+    read in one call and placed after the last passage of its tier, the tiers kept in the backend's order; the records
+    are unchanged. Raises `SearchFailed` as `find_sources` does."""
+    job_id = str(job.job_id)
+    ranked = rank_tiers(
+        job,
+        dataclasses.replace(checked, question=query),
+        embedder=embedder,
+        stores=stores,
+        reader=reader,
+        log=log,
+        clock=clock,
+        limit=GUIDANCE_LIMIT,
+    )
+    have = {item.passage_id for item in found.passages}
+    tiers: dict[str, str] = {}
+    for ranking in ranked.tiers:
+        for passage_id in ranking.ids:
+            if passage_id not in have:
+                tiers.setdefault(passage_id, ranking.tier)
+    added: list[Handed] = []
+    if tiers:
+        added = [
+            Handed(item.passage_id, item.tier, item.page, item.text, list(item.section_path))
+            for item in read_passages(reader, job, list(tiers), tiers)
+        ]
+    order = {tier: index for index, tier in enumerate(TIERS)}
+    # A stable sort: each tier's guidance passages come after that tier's own, in their rank order.
+    passages = sorted([*found.passages, *added], key=lambda item: order.get(item.tier, len(TIERS)))
+    log.info(
+        "retrieval.guidance_done",
+        jobId=job_id,
+        tiers=ranked.searched,
+        found=sum(len(ranking.ids) for ranking in ranked.tiers),
+        added=len(added),
+        ids=[item.passage_id for item in added],
+        pendingFetched=ranked.fetched,
+        pendingSkipped=ranked.skipped,
+        **(ranked.timings.spent if ranked.timings is not None else {}),
+    )
+    return Sources(passages, found.records)
 
 
 def _read_handed(
