@@ -176,9 +176,11 @@ def find_records(
     reader: search.RecordReader,
     passages: search.PassageReader,
     log: TraceLog,
+    record_type: str = RULE,
 ) -> list[search.HandedRecord]:
     """The rule records near the rule within its scope, read under the claim's grant, as the module says (steps 1
-    and 2). Raises `search.SearchFailed`."""
+    and 2); from Story 7.6 part A, records of `record_type` instead for a balance check. Raises
+    `search.SearchFailed`."""
     ranked = search.rank_tiers(
         job,
         checked,
@@ -187,7 +189,7 @@ def find_records(
         reader=passages,
         log=log,
         limit=LIMIT,
-        kinds=store.records_of(RULE),
+        kinds=store.records_of(record_type),
     )
     tiers: dict[str, str] = {}
     for ranking in ranked.tiers:
