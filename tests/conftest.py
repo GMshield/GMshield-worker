@@ -816,6 +816,29 @@ def draft_result_valid(result: object) -> bool:
     )
 
 
+def conflict_result_valid(state: StandIn, job: StandInJob, result: object) -> bool:
+    """The backend's rules for a done `rule.check` (Story 7.5 part A, `RuleCheckJobs.completed`): `conflicts`, at most
+    20 objects of a distinct `recordId` and a `disagreement` of 1 to 300 code points once trimmed, on one line; and
+    every id a rule record the job's scope holds (a forged one refuses the whole result)."""
+    conflicts = result.get("conflicts") if isinstance(result, dict) else None
+    if not isinstance(conflicts, list) or len(conflicts) > 20:
+        return False
+    seen: set[str] = set()
+    for conflict in conflicts:
+        record_id = conflict.get("recordId") if isinstance(conflict, dict) else None
+        sentence = conflict.get("disagreement") if isinstance(conflict, dict) else None
+        if not isinstance(record_id, str) or record_id in seen or not isinstance(sentence, str):
+            return False
+        text = sentence.strip()
+        if not 1 <= len(text) <= 300 or any(mark in text for mark in "\n\r\u0085\u2028\u2029"):
+            return False
+        record = state.records.get(record_id)
+        if record is None or record.type != "rule" or _tier_of(job, record.source) is None:
+            return False
+        seen.add(record_id)
+    return True
+
+
 def index_result_valid(result: object) -> bool:
     """The backend's rule for a done `index.change` (`IndexChanges.completed`): the recipe it was indexed with."""
     return (
@@ -850,6 +873,8 @@ def _outcome(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
     if done and job.kind == "index.change" and not index_result_valid(outcome.get("result")):
         return problem(400, "job.result_invalid")
     if done and job.kind == "content.draft" and not draft_result_valid(outcome.get("result")):
+        return problem(400, "job.result_invalid")
+    if done and job.kind == "rule.check" and not conflict_result_valid(state, job, outcome.get("result")):
         return problem(400, "job.result_invalid")
     job.outcomes.append(outcome)
     for item in outcome.get("usage") or []:

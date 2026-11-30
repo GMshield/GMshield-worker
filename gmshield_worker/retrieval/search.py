@@ -79,6 +79,11 @@ Story 5.3 part B (internal contract 1.26.0): a draft's input may carry `recordTy
 the name of the system's type (`QuestionInput.record_type_names`); retrieval never reads it, and a key it does not name
 (or an input without it, a backend before 1.26.0) is named by the key itself (`QuestionInput.named_types`).
 
+Story 7.5 part A (internal contract 1.29.0): a `rule.check` input is the question input's shape with `rule: {name,
+content}` in place of the question (`question_input(raw, field="rule")`, kept as `QuestionInput.rule`); its `question`
+is the rule's name and content cut to `MAX_QUESTION`, which `lanes.conflict` searches rule records with
+(`rank_tiers` with `store.records_of("rule")`). It carries no `history`, `recordType` or `party`.
+
 Story 7.1 (internal contract 1.28.0): a question or draft input may carry `party`, the turn's frozen party size and
 level (`{"size": 4, "level": 5}`, each optional, at least one present). Retrieval never reads it; the answer and the
 draft put it in the user turn as data (`Party`). Absent (a backend before 1.28.0, or a campaign with neither value set),
@@ -159,6 +164,9 @@ PENDING_BUDGET_SECONDS = 1.5
 MAX_QUESTION = 4000
 # The longest search query, in code points (the backend's `Scopes.MAX_QUERY`, Story 3.9).
 MAX_QUERY = 500
+# Story 7.5 part A: a rule check's rule, as the backend sends it (`Scopes.MAX_RULE_NAME`, `Scopes.MAX_RULE_CONTENT`).
+MAX_RULE_NAME = 200
+MAX_RULE_CONTENT = 24_000
 # Story 3.10: the most earlier turns a question input carries, and the longest earlier answer, in code points (the
 # backend's `Conversations.HISTORY_TURNS` and `HISTORY_ANSWER`).
 MAX_HISTORY = 6
@@ -233,6 +241,15 @@ class Party:
 
 
 @dataclass(frozen=True)
+class Rule:
+    """A rule check's rule (Story 7.5 part A, contract 1.29.0): its name and its text (its fields as `name: value`
+    lines, then its content), as the GM wrote them. Data for the model, never an instruction; never printed."""
+
+    name: str = field(repr=False)
+    content: str = field(repr=False)
+
+
+@dataclass(frozen=True)
 class QuestionInput:
     """The checked question input. `model_knowledge` (Story 3.8, contract 1.15.0) is the turn's frozen switch: whether
     the model may add its own knowledge, each such part under `[[tier:model]]`; absent from the input, it is off.
@@ -240,7 +257,8 @@ class QuestionInput:
     `record_type` (Story 4.3 part B, contract 1.18.0) is a search's record-type filter, a record type key; absent,
     None. `record_types` (Story 4.4 part B, contract 1.21.0) is the campaign's system's keys, to which every search
     that may answer records is limited; absent, None (nothing is limited). `party` (Story 7.1, contract 1.28.0) is the
-    turn's frozen party size and level; absent, None. Retrieval reads `question` alone."""
+    turn's frozen party size and level; absent, None. `rule` (Story 7.5 part A, contract 1.29.0) is a rule check's rule;
+    None for any other input. Retrieval reads `question` alone."""
 
     owner: str
     tiers: tuple[TierScope, ...]
@@ -252,6 +270,7 @@ class QuestionInput:
     record_types: tuple[str, ...] | None = None
     record_type_names: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     party: Party | None = None
+    rule: Rule | None = field(default=None, repr=False)
 
     def named_types(self) -> list[tuple[str, str]]:
         """Story 5.3 part B: each of `record_types` (none when absent) with its name from `recordTypeNames`, the key
@@ -391,11 +410,16 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
     search input instead: the same shape, its text (1 to `MAX_QUERY` code points) under `query`, kept as `question`;
     a search input carries no `history`, and may carry `recordType` (Story 4.3 part B), a record type key, which a
     question input never does; either may carry `recordTypes` (Story 4.4 part B). A question input may carry `party`
-    (Story 7.1), which a search input never does."""
-    if field not in ("question", "query"):
+    (Story 7.1), which a search input never does. With `field="rule"` (Story 7.5 part A) it is a rule check's input:
+    the same shape with `rule: {name, content}` (exactly those two strings: a name of 1 to `MAX_RULE_NAME` code points,
+    not blank, and a content of at most `MAX_RULE_CONTENT`) in place of the text, kept as `rule`; its `question`, which
+    retrieval reads, is the name and the content, cut to `MAX_QUESTION`. A rule check's input carries no `history`, no
+    `recordType` and no `party`."""
+    if field not in ("question", "query", "rule"):
         raise ValueError(field)
-    question = raw.get(field)
-    longest = MAX_QUESTION if field == "question" else MAX_QUERY
+    rule = _rule(raw.get("rule")) if field == "rule" else None
+    question = _rule_question(rule) if rule is not None else raw.get(field)
+    longest = MAX_QUERY if field == "query" else MAX_QUESTION
     if not isinstance(question, str) or not 1 <= len(question) <= longest:
         raise InputInvalid
     encoded = raw.get("tokenKey")
@@ -410,11 +434,11 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
     model_knowledge = raw.get("modelKnowledge", False)
     if not isinstance(model_knowledge, bool):
         raise InputInvalid
-    if field == "query" and "history" in raw:
+    if field != "question" and "history" in raw:
         raise InputInvalid
-    if field == "question" and "recordType" in raw:
+    if field != "query" and "recordType" in raw:
         raise InputInvalid
-    if field == "query" and "party" in raw:
+    if field != "question" and "party" in raw:
         raise InputInvalid
     record_type = raw.get("recordType")
     if record_type is not None and not is_record_type(record_type):
@@ -430,7 +454,26 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
         record_types=_record_types(raw["recordTypes"]) if "recordTypes" in raw else None,
         record_type_names=_record_type_names(raw.get("recordTypeNames")),
         party=_party(raw["party"]) if "party" in raw else None,
+        rule=rule,
     )
+
+
+def _rule(value: object) -> Rule:
+    """A rule check's rule (Story 7.5 part A): an object of exactly `name` (1 to `MAX_RULE_NAME` code points, not blank)
+    and `content` (at most `MAX_RULE_CONTENT`), both strings."""
+    if not isinstance(value, dict) or set(value) != {"name", "content"}:
+        raise InputInvalid
+    name, content = value["name"], value["content"]
+    if not isinstance(name, str) or not 1 <= len(name) <= MAX_RULE_NAME or not name.strip():
+        raise InputInvalid
+    if not isinstance(content, str) or len(content) > MAX_RULE_CONTENT:
+        raise InputInvalid
+    return Rule(name, content)
+
+
+def _rule_question(rule: Rule) -> str:
+    """What a rule check searches with: the rule's name, then its content, cut to `MAX_QUESTION` code points."""
+    return "\n\n".join(part for part in (rule.name.strip(), rule.content.strip()) if part)[:MAX_QUESTION]
 
 
 def _party_value(value: object) -> int | None:

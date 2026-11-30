@@ -63,6 +63,12 @@ passage or record whose text holds `fake:mechanic` (`MECHANIC`), in the order gi
 one uncited line (`TO_ADD`); when no block holds it, only the draft's nothing-fits sentence, with no heading and no id.
 The model paragraph and the directives work as for any draft.
 
+Story 7.5 part A: when the rule check's schema (`CONFLICTS_TOOL`, as `lanes.conflict.CONFLICT_TITLE` names it) is bound
+as structured output, the answer is one call of it: `{conflicts}` with one conflict for each record block of the user
+turn (`<record id="…" …>`, read through `_DATA_BLOCK`) whose text holds `fake:conflict` (`CONFLICT`), in the order
+given, each with the fixed sentence `CONFLICT_SENTENCE`; none when no block holds it. `fake:refusal` and
+`fake:truncated` give no call and their stop, `fake:outage` fails, as for the records schema.
+
 Story 3.10: the earlier turns of a conversation (`<earlier-turn>` elements, as `lanes.answer.user_turn` writes them) are
 left out before anything is read from a user turn, so a directive or an id in an earlier question or answer neither
 changes the answer nor is cited: directives and cited ids come from the question and the passages only.
@@ -141,6 +147,11 @@ _DATA_BLOCK = re.compile(r'<(?:passage|record) id="([0-9a-f-]{36})"[^>]*>(.*?)</
 COVERED_HEADING = "## O que o sistema já cobre"
 ADD_HEADING = "## O que você precisaria acrescentar"
 TO_ADD = "- O restante da ideia, sem número nem escala: fica por sua conta."
+# Story 7.5 part A: the rule check's structured output, the line of a record block that marks a conflict, and the
+# fixed sentence of each conflict.
+CONFLICTS_TOOL = "rule_conflicts"
+CONFLICT = "fake:conflict"
+CONFLICT_SENTENCE = "A regra nova contradiz esta regra simulada."
 # Story 3.10: an earlier turn of the conversation, as `lanes.answer.user_turn` writes it (its text escaped inside).
 _EARLIER_OPEN = "<earlier-turn>"
 _EARLIER_CLOSE = "</earlier-turn>"
@@ -213,6 +224,13 @@ def fake_draft_proposal(text: str) -> dict[str, str | None]:
         return {"name": html.unescape(line.group(2).strip()), "recordType": None if kind == "none" else kind}
     first = _RECORD_TYPE.search(text)
     return {"name": DRAFT_DEFAULT_NAME, "recordType": first.group(1) if first is not None else None}
+
+
+def fake_conflicts(text: str) -> dict[str, Any]:
+    """The fake's rule check (Story 7.5 part A): one conflict with `CONFLICT_SENTENCE` for each data block of `text` (a
+    rule check's are records) whose body holds `CONFLICT`, in order, each once."""
+    ids = dict.fromkeys(record_id for record_id, body in _DATA_BLOCK.findall(text) if CONFLICT in body)
+    return {"conflicts": [{"recordId": record_id, "disagreement": CONFLICT_SENTENCE} for record_id in ids]}
 
 
 def answer_text(
@@ -378,6 +396,12 @@ class FakeChatModel(BaseChatModel):
 
         if RECORDS_TOOL in tools:
             yield from self._records(asked, response_id, words, anthropic=anthropic, digest=digest)
+            return
+
+        if CONFLICTS_TOOL in tools:
+            yield from self._structured(
+                CONFLICTS_TOOL, fake_conflicts(asked), asked, response_id, words, anthropic=anthropic, digest=digest
+            )
             return
 
         if PROPOSAL_TOOL in tools:
