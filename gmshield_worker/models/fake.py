@@ -55,6 +55,14 @@ one line citing each passage whose text holds `fake:guidance` (`GUIDANCE`), or `
 `FIT_HEADING` section naming the request, the user turn's `<party>` (each unset value "não definido", the whole party
 "não definido" without one) and the guidance passages' ids. Any other draft, and a draft given no id, is as before.
 
+Story 7.4: when a draft's system message holds the mechanics rules (`MECHANICS_MARKER`, the words that open them in
+`lanes.draft.DRAFT_PROMPT`) and the request (the `<question>` element) asks how the system expresses an idea
+(`_MECHANICS_REQUEST`: a word starting with mecânic, mechanic or express), the draft is an idea's mechanics
+(`mechanics_text`), whatever the fit would say: under the draft's heading, a `COVERED_HEADING` section citing each
+passage or record whose text holds `fake:mechanic` (`MECHANIC`), in the order given, then an `ADD_HEADING` section with
+one uncited line (`TO_ADD`); when no block holds it, only the draft's nothing-fits sentence, with no heading and no id.
+The model paragraph and the directives work as for any draft.
+
 Story 3.10: the earlier turns of a conversation (`<earlier-turn>` elements, as `lanes.answer.user_turn` writes them) are
 left out before anything is read from a user turn, so a directive or an id in an earlier question or answer neither
 changes the answer nor is cited: directives and cited ids come from the question and the passages only.
@@ -123,6 +131,16 @@ _PARTY = re.compile(r'<party(?: size="([0-9]{1,6})")?(?: level="([0-9]{1,6})")?/
 FIT_HEADING = "## Base do ajuste"
 NO_GUIDANCE = "As fontes não trazem orientação de tesouro nem de dificuldade: nenhum patamar, raridade ou dificuldade."
 UNSET = "não definido"
+# Story 7.4: the words that open the mechanics rules of a draft's system message (`lanes.draft.MECHANICS_RULES`), the
+# request words of an idea to express in the system's mechanics, the line that marks a close mechanic in a passage or a
+# record block, and the mechanics draft's texts.
+MECHANICS_MARKER = "When the request describes an idea"
+_MECHANICS_REQUEST = re.compile(r"\b(?:mecânic|mechanic|express)", re.IGNORECASE)
+MECHANIC = "fake:mechanic"
+_DATA_BLOCK = re.compile(r'<(?:passage|record) id="([0-9a-f-]{36})"[^>]*>(.*?)</(?:passage|record)>', re.DOTALL)
+COVERED_HEADING = "## O que o sistema já cobre"
+ADD_HEADING = "## O que você precisaria acrescentar"
+TO_ADD = "- O restante da ideia, sem número nem escala: fica por sua conta."
 # Story 3.10: an earlier turn of the conversation, as `lanes.answer.user_turn` writes it (its text escaped inside).
 _EARLIER_OPEN = "<earlier-turn>"
 _EARLIER_CLOSE = "</earlier-turn>"
@@ -210,12 +228,17 @@ def answer_text(
     return f"{sourced}\n\n{model}" if model_knowledge else sourced
 
 
+def draft_model_paragraph(provider: str) -> str:
+    """The uncited model paragraph a fake draft ends with when model knowledge is on, opened by `MODEL_MARKER`."""
+    return f"{MODEL_MARKER}Conhecimento do modelo simulado ({provider}): em geral, assim se faz."
+
+
 def draft_text(provider: str, ids: Sequence[str], *, model_knowledge: bool = False, fit: str | None = None) -> str:
     """The fake's draft (Story 5.3 part A): a heading naming "Rascunho simulado (provider)", then one cited field per
     id in the order given (the backend's tier order, campaign first), with no tier marker; without any id, one sentence
     saying nothing fits. Story 7.3: a fitted draft's `fit` (`fit_text`) follows its fields. With `model_knowledge`, a
     last paragraph opened by `MODEL_MARKER`, uncited, as `answer_text` adds it; with no id, only that paragraph."""
-    model = f"{MODEL_MARKER}Conhecimento do modelo simulado ({provider}): em geral, assim se faz."
+    model = draft_model_paragraph(provider)
     if not ids:
         return model if model_knowledge else f"Rascunho simulado ({provider}): nada nas fontes serve para este pedido."
     fields = "\n".join(f"- Elemento {number}: da fonte ✓[[{source}]]" for number, source in enumerate(ids, 1))
@@ -223,6 +246,30 @@ def draft_text(provider: str, ids: Sequence[str], *, model_knowledge: bool = Fal
     if fit is not None:
         drafted = f"{drafted}\n\n{fit}"
     return f"{drafted}\n\n{model}" if model_knowledge else drafted
+
+
+def mechanics_text(provider: str, close: Sequence[str], *, model_knowledge: bool = False) -> str:
+    """An idea's mechanics (Story 7.4): under the draft's heading, the `COVERED_HEADING` section citing each `close`
+    id in order, then the `ADD_HEADING` section with `TO_ADD`, uncited; without a close id, `draft_text`'s nothing-fits
+    sentence. With `model_knowledge`, the last paragraph is `draft_model_paragraph`."""
+    if not close:
+        return draft_text(provider, [], model_knowledge=model_knowledge)
+    covered = "\n".join(f"- Mecânica {number}: da fonte ✓[[{source}]]" for number, source in enumerate(close, 1))
+    drafted = f"## Rascunho simulado ({provider})\n\n{COVERED_HEADING}\n\n{covered}\n\n{ADD_HEADING}\n\n{TO_ADD}"
+    return f"{drafted}\n\n{draft_model_paragraph(provider)}" if model_knowledge else drafted
+
+
+def expressed(system: str, asked: str, given: str) -> list[str] | None:
+    """Story 7.4: the ids of the close mechanics (each passage or record block of `given` holding `MECHANIC`, in order)
+    when the system message holds `MECHANICS_MARKER` and the request asks how the system expresses an idea; None
+    otherwise."""
+    if MECHANICS_MARKER not in system:
+        return None
+    request = _QUESTION.search(asked)
+    wanted = html.unescape(request.group(1)) if request is not None else ""
+    if _MECHANICS_REQUEST.search(wanted) is None:
+        return None
+    return list(dict.fromkeys(block_id for block_id, body in _DATA_BLOCK.findall(given) if MECHANIC in body))
 
 
 def fit_text(request: str, guidance: Sequence[str], size: str | None, level: str | None) -> str:
@@ -353,7 +400,9 @@ class FakeChatModel(BaseChatModel):
         system = " ".join(_text(message) for message in messages if isinstance(message, SystemMessage))
         model_knowledge = MODEL_MARKER in system
         cited = list(dict.fromkeys(_PASSAGE_ID.findall(given)))
-        if DRAFT_MARKER in system:
+        if DRAFT_MARKER in system and (close := expressed(system, asked, given)) is not None:
+            text = mechanics_text(self.provider, close, model_knowledge=model_knowledge)
+        elif DRAFT_MARKER in system:
             fit = fitted(system, asked, given)
             text = draft_text(self.provider, cited, model_knowledge=model_knowledge, fit=fit)
         else:
