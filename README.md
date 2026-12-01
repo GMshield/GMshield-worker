@@ -358,6 +358,14 @@ lockfile and the production image:
   number of ids it named (`ids`). A new kind rather than ids on `index.removal`, which an older worker would read as
   "the whole source". Only a backend at 1.22.0 creates the kind, so `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.20.0;
   deploy this worker before the backend, then the frontend.
+- **Remove a deleted account's points (Story 8.7 part A, backend internal contract 1.31.0; no pipeline or recipe
+  bump).** The job kind `index.owner_removal` (`indexing.IndexOwnerRemoval`): the claim input is `{owner}`, the
+  account's id. Every point whose `owner` matches goes, by a filter on the owner alone (`PassageStore.remove_owner`,
+  served by the tenant index on `owner`), whatever its source or kind; a repeat deletes nothing more, and the result is
+  `{}`. An input that is not the backend's fails with `index.input_invalid` and `retry: false`; Qdrant down fails with
+  `index.store_unavailable`, which the backend retries (it destroys the account's data key only once this job is
+  done). `index.owner_removal_done` names the job and the owner id. Only a backend at 1.31.0 creates the kind, so
+  `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.20.0; deploy this worker before the backend, then the frontend.
 - **Questions understand the system's terms (Story 4.6, backend internal contract 1.23.0; no pipeline or recipe
   bump).** An answer asks the backend to resolve its question's terms (`POST …/terms`, `JobsApi.terms`, no body: the
   backend matches the turn's question against the system's ontology and the scope's record names), alongside the

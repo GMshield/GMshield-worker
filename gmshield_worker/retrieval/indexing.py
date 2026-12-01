@@ -70,6 +70,8 @@ RECORD_REMOVAL = "index.record_removal"
 # Story 5.1 part B: an artifact's index change and its removal, run by the `index.change` and `index.removal` handlers.
 ARTIFACT = "index.artifact"
 ARTIFACT_REMOVAL = "index.artifact_removal"
+# Story 8.7 part A: an account's deletion removes every point of its owner.
+OWNER_REMOVAL = "index.owner_removal"
 # The most ids one record removal names: the backend sends one per deleted record.
 MAX_REMOVAL_IDS = 100
 UNIT = "worker.index"
@@ -197,6 +199,11 @@ def change_input(raw: dict[str, Any]) -> ChangeInput:
 def removal_input(raw: dict[str, Any]) -> tuple[str, str]:
     """The `index.removal` input, checked: `(owner, source)`; `InputInvalid` otherwise."""
     return _uuid(raw.get("owner")), _uuid(raw.get("source"))
+
+
+def owner_removal_input(raw: dict[str, Any]) -> str:
+    """The `index.owner_removal` input, checked: the owner; `InputInvalid` otherwise."""
+    return _uuid(raw.get("owner"))
 
 
 @dataclass(frozen=True)
@@ -435,6 +442,27 @@ class IndexRecordRemoval:
         except (InputInvalid, StoreFailed) as error:
             return _failure(error, log, job_id, "index.record_removal_failed")
         log.info("index.record_removal_done", jobId=job_id, source=checked.source, ids=len(checked.ids))
+        return Outcome.done({})
+
+
+@dataclass
+class IndexOwnerRemoval:
+    """The `index.owner_removal` handler (Story 8.7 part A): deletes every point of the owner, by a filter on the owner
+    alone, when its account is deleted."""
+
+    stores: StoreFactory
+
+    def __call__(self, job: ClaimedJob, cancel: threading.Event, /) -> Outcome:
+        log = TraceLog(UNIT, job.trace_id)
+        job_id = str(job.job_id)
+        try:
+            owner = owner_removal_input(job.input)
+            with self.stores() as store:
+                store.ensure_collection()
+                store.remove_owner(owner)
+        except (InputInvalid, StoreFailed) as error:
+            return _failure(error, log, job_id, "index.owner_removal_failed")
+        log.info("index.owner_removal_done", jobId=job_id, owner=owner)
         return Outcome.done({})
 
 

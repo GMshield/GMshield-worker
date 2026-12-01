@@ -50,6 +50,8 @@ import re
 # question, it reads records by id, and its result carries `level`, `comparableIds` and `values` ([{name, verdict,
 # explanation}]). Only a backend at 1.30.0 creates one, so the minimum stays at 1.20.0 (deploy order: backend, then
 # worker, then frontend).
+# 1.31.0 (Story 8.7 part A): an `index.owner_removal` job ({owner}) deletes every point of a deleted account. Only a
+# backend at 1.31.0 creates one, so the minimum stays at 1.20.0 (deploy order: worker, then backend, then frontend).
 MINIMUM_BACKEND_CONTRACT_VERSION = "1.20.0"
 # The first contract with `PUT /internal/v1/index-recipe`: the worker states its index recipe at every check only to a
 # backend at least this new, and works as before with an older one (the minimum above stays).
