@@ -247,6 +247,15 @@ class PassageStore:
         except (ApiException, httpx.HTTPError, ValueError) as error:
             raise StoreFailed from error
 
+    def remove_owner(self, owner: str) -> None:
+        """Deletes every point of the owner (Story 8.7 part A: its account is deleted), by a filter on the owner alone,
+        which has a tenant index; safe to repeat, and nothing when there is none."""
+        selector = models.Filter(must=[models.FieldCondition(key=OWNER, match=models.MatchValue(value=owner))])
+        try:
+            self.client.delete(COLLECTION, points_selector=models.FilterSelector(filter=selector), wait=True)
+        except (ApiException, httpx.HTTPError, ValueError) as error:
+            raise StoreFailed from error
+
     def remove_points(self, owner: str, source: str, ids: Sequence[str]) -> None:
         """Deletes the points with these ids (Story 4.5 part B: a record the GM deleted), by a filter on the owner, the
         source and the ids together, so a point of another owner or source is never touched, whatever its id; safe to

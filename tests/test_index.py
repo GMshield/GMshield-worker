@@ -779,6 +779,7 @@ def test_the_index_handlers_run_in_every_mode() -> None:
     found = handlers.handlers_for(check_settings({"GMSHIELD_MODE": "test"}))
     assert {"index.change", "index.removal", "index.record_removal"} <= set(found)
     assert isinstance(found["index.record_removal"], indexing.IndexRecordRemoval)
+    assert isinstance(found["index.owner_removal"], indexing.IndexOwnerRemoval)
 
 
 # --- Story 4.5 part B: a deleted record's point
@@ -882,6 +883,74 @@ def test_a_record_removal_with_qdrant_down_is_retryable(stand_in: StandIn) -> No
     # Matrix row "After removal", its error handling: the backend retries it, and the record stays hidden meanwhile.
     job = offer_record_removal(stand_in, {"owner": OWNER, "source": SOURCE, "ids": [str(uuid.uuid4())]})
     outcome = removal(job, threading.Event())
+    assert (outcome.outcome, outcome.code, outcome.retry) == ("failed", "index.store_unavailable", None)
+
+
+# --- Story 8.7 part A: an account's deletion removes every point of its owner
+
+
+def offer_owner_removal(stand_in: StandIn, job_input: dict[str, Any]) -> ClaimedJob:
+    stand_in.credential = CREDENTIAL
+    job_id = stand_in.offer("index.owner_removal", job_input, new_trace_id())
+    answer = JobsApi(stand_in.url, CREDENTIAL).claim(UUID(job_id), new_trace_id())
+    assert answer.job is not None
+    return answer.job
+
+
+def test_an_owner_removal_deletes_every_point_of_the_owner_only_and_is_safe_to_repeat(
+    stand_in: StandIn, capsys: pytest.CaptureFixture[str]
+) -> None:
+    client = QdrantClient(":memory:")
+    passages = store.PassageStore(client)
+    passages.ensure_collection()
+    mine, mine_elsewhere, record, theirs = (str(uuid.uuid4()) for _ in range(4))
+    passages.upsert(
+        [
+            point(mine),
+            point(mine_elsewhere, source=OTHER_SOURCE),
+            dataclasses_replace(point(record), record_type="spell"),
+            dataclasses_replace(point(theirs), owner=OTHER_OWNER),
+        ]
+    )
+    removal = indexing.IndexOwnerRemoval(lambda: local(client))
+
+    for _ in range(2):
+        outcome = removal(offer_owner_removal(stand_in, {"owner": OWNER.upper()}), threading.Event())
+        assert (outcome.outcome, outcome.result) == ("done", {})
+
+    remaining = {str(found.id) for found in client.retrieve("passages", [mine, mine_elsewhere, record, theirs])}
+    assert remaining == {theirs}
+    assert passages.count(OTHER_OWNER, SOURCE) == 1
+    done = [line for line in log_lines(capsys.readouterr().out) if line["event"] == "index.owner_removal_done"]
+    assert done and done[-1]["owner"] == OWNER
+
+
+def test_an_owner_removal_of_an_empty_store_is_done() -> None:
+    passages = store.PassageStore(QdrantClient(":memory:"))
+    passages.ensure_collection()
+    passages.remove_owner(OWNER)
+    assert passages.count(OWNER, SOURCE) == 0
+
+
+@pytest.mark.parametrize("job_input", [{}, {"owner": "not-an-id"}, {"owner": None}, {"source": SOURCE}])
+def test_an_owner_removal_input_that_is_not_the_backends_fails_without_a_retry(
+    stand_in: StandIn, job_input: dict[str, Any]
+) -> None:
+    client = QdrantClient(":memory:")
+    passages = store.PassageStore(client)
+    passages.ensure_collection()
+    passages.upsert([point(str(uuid.uuid4()))])
+    outcome = indexing.IndexOwnerRemoval(lambda: local(client))(
+        offer_owner_removal(stand_in, job_input), threading.Event()
+    )
+    assert (outcome.outcome, outcome.code, outcome.retry) == ("failed", "index.input_invalid", False)
+    assert passages.count(OWNER, SOURCE) == 1
+
+
+def test_an_owner_removal_with_qdrant_down_is_retryable(stand_in: StandIn) -> None:
+    down = IndexSettings(qdrant_url="http://127.0.0.1:9")
+    removal = indexing.IndexOwnerRemoval(lambda: store.passage_store(down))
+    outcome = removal(offer_owner_removal(stand_in, {"owner": OWNER}), threading.Event())
     assert (outcome.outcome, outcome.code, outcome.retry) == ("failed", "index.store_unavailable", None)
 
 
