@@ -219,11 +219,24 @@ class SearchFailed(Exception):
 
 @dataclass(frozen=True)
 class TierScope:
-    """One tier of the question's scope: its allowed sources and its pending passages, in the backend's order."""
+    """One tier of the question's scope: its allowed sources and its pending passages, in the backend's order. From
+    internal contract 1.32.0 (Story 10.4) a tier may carry its own `owner` and `token_key` (the sample library's
+    reserved owner, whose sources the tier holds): it is searched with that owner and the keyword vector of that key.
+    Without them (None) the tier is the input's owner's, as before."""
 
     tier: str
     sources: tuple[str, ...]
     pending: tuple[str, ...]
+    owner: str | None = None
+    token_key: bytes | None = field(default=None, repr=False)
+
+    def owner_or(self, owner: str) -> str:
+        """The owner this tier is searched as: its own, else the input's `owner`."""
+        return self.owner if self.owner is not None else owner
+
+    def key_or(self, key: bytes) -> bytes:
+        """The token key of this tier's keyword vector: its own, else the input's `key`."""
+        return self.token_key if self.token_key is not None else key
 
 
 @dataclass(frozen=True)
@@ -390,8 +403,26 @@ def _tiers(value: object) -> tuple[TierScope, ...]:
         tier = str(item["tier"])
         if found and TIERS.index(tier) <= TIERS.index(found[-1].tier):
             raise InputInvalid
-        found.append(TierScope(tier, _uuids(item.get("sources")), _uuids(item.get("pending"))))
+        owner, key = _tier_owner(item)
+        found.append(TierScope(tier, _uuids(item.get("sources")), _uuids(item.get("pending")), owner, key))
     return tuple(found)
+
+
+def _tier_owner(item: dict[str, Any]) -> tuple[str | None, bytes | None]:
+    """A tier's own `owner` and `tokenKey` (contract 1.32.0): both or neither, the owner a UUID and the key Base64 of
+    `KEY_BYTES` bytes; `InputInvalid` otherwise. Neither: (None, None)."""
+    if "owner" not in item and "tokenKey" not in item:
+        return None, None
+    encoded = item.get("tokenKey")
+    if "owner" not in item or not isinstance(encoded, str):
+        raise InputInvalid
+    try:
+        key = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise InputInvalid from error
+    if len(key) != KEY_BYTES:
+        raise InputInvalid
+    return _uuid(item.get("owner")), key
 
 
 def _history(value: object) -> tuple[EarlierTurn, ...]:
@@ -909,6 +940,17 @@ def _search_records(
     return merge_records(hits, extra, records)
 
 
+def _keyword_vectors(tiers: list[TierScope], keywords: str, token_key: bytes) -> dict[bytes, Sparse]:
+    """Story 10.4: one keyword vector per token key, since a tier of another owner's sources (`TierScope.token_key`) is
+    keyed with that owner's key; every other tier with the input's `token_key`."""
+    vectors: dict[bytes, Sparse] = {}
+    for tier in tiers:
+        key = tier.key_or(token_key)
+        if key not in vectors:
+            vectors[key] = query_vector(keywords, key)
+    return vectors
+
+
 def rank_tiers(
     job: ClaimedJob,
     checked: QuestionInput,
@@ -942,7 +984,7 @@ def rank_tiers(
     )
     # Story 4.6: the names the question's terms resolved to join its keyword query; with none, it is exactly as before.
     keywords = "\n".join((checked.question, *resolved.names)) if resolved.names else checked.question
-    sparse = query_vector(keywords, checked.token_key)
+    sparse_by_key = _keyword_vectors(searched, keywords, checked.token_key)
     allowed = checked.record_types
     typed = [key for key in resolved.record_types if allowed is None or key in allowed]
     record_searches = (record_kinds, limited(RECORDS, typed) if typed else None) if records > 0 else None
@@ -952,12 +994,14 @@ def rank_tiers(
         with stores() as store:
             store.ensure_collection()
             for tier in searched:
-                found.append((tier, store.search(checked.owner, tier.sources, dense, sparse, limit, kinds=kinds)))
+                owner = tier.owner_or(checked.owner)
+                sparse = sparse_by_key[tier.key_or(checked.token_key)]
+                found.append((tier, store.search(owner, tier.sources, dense, sparse, limit, kinds=kinds)))
                 if record_searches is not None:
                     hits = _search_records(
                         store,
                         tier,
-                        owner=checked.owner,
+                        owner=owner,
                         vectors=(dense, sparse),
                         records=records,
                         searches=record_searches,

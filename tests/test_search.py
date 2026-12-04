@@ -2352,3 +2352,149 @@ def test_an_overriding_artifact_the_backend_refuses_or_leaves_out_drops_the_mark
         ]
         lines = [line for line in log_lines(capsys.readouterr().out) if line["event"] == search.OVERRIDES_UNAVAILABLE]
         assert [(line["missing"], line["code"]) for line in lines] == [(1, code)]
+
+
+# --- Story 10.4: a tier of another owner's sources (the sample library), internal contract 1.32.0
+
+SAMPLE_OWNER = "0195a3c0-0000-7000-8000-0000000000ac"
+SAMPLE_KEY = bytes(range(32, 64))
+
+
+def sample_library() -> Library:
+    """The Portuguese passages indexed for the owner under its key, and the SRD passages for the sample library's
+    reserved owner under that owner's key; copies of the SRD under the owner (its key) are out of every scope."""
+    client = QdrantClient(":memory:")
+    passages = store.PassageStore(client)
+    passages.ensure_collection()
+    vectors = retrieval_fixtures.RecordedOllama().embedder().embed([(item.title, item.text) for item in PASSAGES])
+    points: list[store.Point] = []
+    outside: set[str] = set()
+    for item, vector in zip(PASSAGES, vectors, strict=True):
+        if item.srd:
+            sparse = keywords.keyword_vector(item.text, SAMPLE_KEY)
+            points.append(
+                store.Point(item.passage_id, vector.vector, sparse, SAMPLE_OWNER, SRD, "rulebook", item.page, None)
+            )
+            copy_id = str(uuid.uuid4())
+            outside.add(copy_id)
+            own = keywords.keyword_vector(item.text, KEY)
+            points.append(store.Point(copy_id, vector.vector, own, OWNER, SRD, "rulebook", item.page, None))
+        else:
+            sparse = keywords.keyword_vector(item.text, KEY)
+            points.append(store.Point(item.passage_id, vector.vector, sparse, OWNER, PT, "rulebook", item.page, None))
+    passages.upsert(points)
+    return Library(Spy(client), outside)
+
+
+def sample_tier(sources: list[str]) -> dict[str, Any]:
+    return {**tier("system", sources), "owner": SAMPLE_OWNER, "tokenKey": base64.b64encode(SAMPLE_KEY).decode()}
+
+
+def owner_of(query: dict[str, Any]) -> str:
+    must = query["query_filter"].must
+    return str(next(item.match.value for item in must if item.key == "owner"))
+
+
+def test_a_tier_of_the_sample_library_is_searched_as_its_owner_with_its_key_and_the_others_as_the_askers(
+    stand_in: StandIn,
+) -> None:
+    serve_fixtures(stand_in)
+    lib = sample_library()
+    asked = QUESTIONS["q-pt-exhaustion"].question
+
+    handed = find(stand_in, lib, asked, [tier("campaign", [PT]), sample_tier([SRD])])
+
+    queries = lib.spy.queries
+    assert [owner_of(query) for query in queries] == [OWNER, SAMPLE_OWNER]
+    # One keyword vector per key: the sample tier's sparse prefetch is the question keyed with the sample owner's key.
+    sparse = [next(prefetch.query for prefetch in query["prefetch"] if prefetch.using == "sparse") for query in queries]
+    own, sample = (keywords.query_vector(asked, key) for key in (KEY, SAMPLE_KEY))
+    assert sparse[0].indices == own.indices
+    assert sparse[1].indices == sample.indices
+    assert sparse[0].indices != sparse[1].indices
+    tiers = {item.passage_id: item.tier for item in handed}
+    assert BY_KEY["srd-exhaustion"].passage_id in tiers
+    assert tiers[BY_KEY["srd-exhaustion"].passage_id] == "system"
+    assert lib.outside_ids.isdisjoint(tiers)
+
+
+def sources_of(query: dict[str, Any]) -> list[str]:
+    must = query["query_filter"].must
+    return list(next(item.match.any for item in must if item.key == "source"))
+
+
+def is_records_query(query: dict[str, Any]) -> bool:
+    must_not: object = query["query_filter"].must_not
+    return must_not == [models.IsEmptyCondition(is_empty=models.PayloadField(key="record_type"))]
+
+
+def test_with_a_record_reader_every_query_of_the_sample_tier_records_included_is_its_owners(
+    stand_in: StandIn,
+) -> None:
+    serve_fixtures(stand_in)
+    lib = sample_library()
+
+    find_sources(stand_in, lib, QUESTIONS["q-pt-exhaustion"].question, [tier("campaign", [PT]), sample_tier([SRD])])
+
+    queries = lib.spy.queries
+    system = [query for query in queries if sources_of(query) == [SRD]]
+    campaign = [query for query in queries if sources_of(query) == [PT]]
+    assert len(system) + len(campaign) == len(queries)
+    # The passages query and the records-only query of each tier.
+    assert [is_records_query(query) for query in system] == [False, True]
+    assert [is_records_query(query) for query in campaign] == [False, True]
+    assert {owner_of(query) for query in system} == {SAMPLE_OWNER}
+    assert {owner_of(query) for query in campaign} == {OWNER}
+    for query in system:
+        assert all(
+            models.FieldCondition(key="owner", match=models.MatchValue(value=SAMPLE_OWNER)) in prefetch.filter.must
+            for prefetch in query["prefetch"]
+        )
+
+
+def test_without_its_own_owner_a_tier_is_the_askers_as_before(stand_in: StandIn) -> None:
+    serve_fixtures(stand_in)
+    lib = sample_library()
+    for copy_id in lib.outside_ids:
+        stand_in.passages[copy_id] = StandInPassage(SRD, "A copy.", ["Copy"], 1)
+
+    handed = find(stand_in, lib, QUESTIONS["q-pt-exhaustion"].question, [tier("campaign", [PT]), tier("system", [SRD])])
+
+    assert [owner_of(query) for query in lib.spy.queries] == [OWNER, OWNER]
+    # The SRD the asker holds is only the copies: never the sample owner's points.
+    srd = {item.passage_id for item in PASSAGES if item.srd}
+    assert srd.isdisjoint(item.passage_id for item in handed)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"owner": SAMPLE_OWNER},
+        {"tokenKey": base64.b64encode(SAMPLE_KEY).decode()},
+        {"owner": "not-a-uuid", "tokenKey": base64.b64encode(SAMPLE_KEY).decode()},
+        {"owner": SAMPLE_OWNER, "tokenKey": base64.b64encode(b"short").decode()},
+        {"owner": SAMPLE_OWNER, "tokenKey": "%%%"},
+        {"owner": SAMPLE_OWNER, "tokenKey": 7},
+    ],
+)
+def test_a_tier_owner_without_its_key_or_malformed_is_refused(extra: dict[str, Any]) -> None:
+    raw = question_input("Vorpal Sword", [{**tier("system", [SRD]), **extra}])
+
+    with pytest.raises(search.InputInvalid):
+        search.question_input(raw)
+
+
+def test_a_tier_owner_and_key_are_read_and_never_printed() -> None:
+    checked = search.question_input(question_input("Vorpal Sword", [tier("campaign", [PT]), sample_tier([SRD])]))
+
+    campaign, system = checked.tiers
+    assert campaign.owner is None
+    assert campaign.token_key is None
+    assert campaign.owner_or(OWNER) == OWNER
+    assert campaign.key_or(KEY) == KEY
+    assert system.owner == SAMPLE_OWNER
+    assert system.token_key == SAMPLE_KEY
+    assert system.owner_or(OWNER) == SAMPLE_OWNER
+    assert system.key_or(KEY) == SAMPLE_KEY
+    assert base64.b64encode(SAMPLE_KEY).decode() not in repr(checked)
+    assert repr(SAMPLE_KEY) not in repr(system)
