@@ -38,8 +38,9 @@ creates neither.
 `MAX_COUNT_SOURCES` distinct source ids (material versions and artifacts) of that owner. Each source's points are
 counted exactly by owner and source (`PassageStore.count_split`), and the result is `{counts: [{source, passages,
 records}]}` in the input's order: the points with no `record_type` and the record or artifact points; the claim's
-cancellation is checked between sources. Nothing is written or removed; the backend compares the counts with what
-each source should hold and indexes a short one again. A backend before 1.33.0 never creates one.
+cancellation is checked between sources. No point is written or removed (the collection is created when it is
+missing, as for every index job); the backend compares the counts with what each source should hold and indexes a
+short one again. A backend before 1.33.0 never creates one.
 
 Failures: an input that is not the backend's fails with `INPUT_INVALID` and `retry: false`; a passage or a record
 still too long after its splits with `index.passage_too_long` and `retry: false`; Ollama with
