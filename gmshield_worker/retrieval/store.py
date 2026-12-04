@@ -323,6 +323,25 @@ class PassageStore:
         except (ApiException, httpx.HTTPError, ValueError) as error:
             raise StoreFailed from error
 
+    def count_split(self, owner: str, source: str) -> tuple[int, int]:
+        """Story 10.6 part A: the owner's source's points, exactly counted, as `(passages, records)`: the points with
+        no `record_type` and the record or artifact points that have one."""
+        no_type = models.IsEmptyCondition(is_empty=models.PayloadField(key=RECORD_TYPE))
+        owned: list[models.Condition] = [
+            models.FieldCondition(key=OWNER, match=models.MatchValue(value=owner)),
+            models.FieldCondition(key=SOURCE, match=models.MatchValue(value=source)),
+        ]
+        try:
+            passages = self.client.count(
+                COLLECTION, count_filter=models.Filter(must=[*owned, no_type]), exact=True
+            ).count
+            records = self.client.count(
+                COLLECTION, count_filter=models.Filter(must=owned, must_not=[no_type]), exact=True
+            ).count
+        except (ApiException, httpx.HTTPError, ValueError) as error:
+            raise StoreFailed from error
+        return passages, records
+
 
 def qdrant_client(settings: IndexSettings) -> QdrantClient:
     """A REST client of the configured Qdrant: https verified against the private authority, no proxy."""

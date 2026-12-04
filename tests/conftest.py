@@ -17,8 +17,9 @@ answered 400 `job.result_invalid` otherwise, so a renamed field fails the worker
 includes a next step over every text file (`input: "texts"`), and the passages and outline a report carries; since
 Story 1.19, the page views (`pageViews`), each picture an output of this job. Since Story 2.1 a claim's body, when
 it has one, must state a recipe as the backend reads it (else 400), and each one is kept in `stated_recipes`; a done
-`index.change` outcome must report `indexRecipe` (`index_result_valid`). An index change's passages are an input like
-any other (`offer(inputs={"passages": ...})`).
+`index.change` outcome must report `indexRecipe` (`index_result_valid`), and since Story 10.6 part A a done
+`index.count` one its `counts` as the backend reads them (`count_result_valid`). An index change's passages are an
+input like any other (`offer(inputs={"passages": ...})`).
 
 Since Story 2.3 (contract 1.8.0) it serves `POST .../passages` as the backend's scope does: 1 to 100 ids (else 400
 `job.passages_invalid`), each a passage of `passages` (`StandInPassage`) whose source is in one of the job input's
@@ -883,6 +884,26 @@ def index_result_valid(result: object) -> bool:
     )
 
 
+def count_result_valid(job: StandInJob, result: object) -> bool:
+    """The backend's rules for a done `index.count` (Story 10.6 part A, `IndexCount.counts`): `counts`, one object per
+    listed source, each a source of the input once, with whole `passages` and `records` of at least 0."""
+    counts = result.get("counts") if isinstance(result, dict) else None
+    listed = {str(source).lower() for source in job.input.get("sources") or []}
+    if not isinstance(counts, list) or not listed or len(counts) != len(listed):
+        return False
+    seen: set[str] = set()
+    for entry in counts:
+        if not isinstance(entry, dict):
+            return False
+        source = entry.get("source")
+        if not isinstance(source, str) or source.lower() not in listed or source.lower() in seen:
+            return False
+        seen.add(source.lower())
+        if not all(type(entry.get(key)) is int and entry[key] >= 0 for key in ("passages", "records")):
+            return False
+    return True
+
+
 def _usage_valid(usage: object) -> bool:
     keys = ("input", "cacheRead", "cacheWrite", "output", "reasoning")
     return (
@@ -907,6 +928,7 @@ def _outcome(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
     checks: dict[str, Callable[[], bool]] = {
         "ingestion": lambda: ingestion_result_valid(job, result),
         "index.change": lambda: index_result_valid(result),
+        "index.count": lambda: count_result_valid(job, result),
         "content.draft": lambda: draft_result_valid(result),
         "rule.check": lambda: conflict_result_valid(state, job, result),
         "balance.check": lambda: balance_result_valid(state, job, result),

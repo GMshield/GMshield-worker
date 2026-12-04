@@ -20,7 +20,7 @@ import httpx
 import pytest
 from qdrant_client import QdrantClient, models
 
-from gmshield_worker.backend.client import ClaimedJob, JobsApi
+from gmshield_worker.backend.client import ClaimedJob, JobsApi, Outcome
 from gmshield_worker.backend.files import JobFiles
 from gmshield_worker.lanes import handlers
 from gmshield_worker.log import new_trace_id
@@ -1263,3 +1263,131 @@ def test_an_artifact_run_writes_one_point_its_source_and_id_the_artifact_and_a_r
     assert indexing.IndexRemoval(lambda: local(client))(claimed.job, threading.Event()).outcome == "done"
     assert passages.count(OWNER, ARTIFACT) == 0
     assert passages.count(OWNER, OTHER_SOURCE) == 1
+
+
+# --- Story 10.6 part A: counting a source's points
+
+
+def offer_count(stand_in: StandIn, job_input: dict[str, Any]) -> ClaimedJob:
+    stand_in.credential = CREDENTIAL
+    job_id = stand_in.offer(indexing.COUNT, job_input, new_trace_id())
+    answer = JobsApi(stand_in.url, CREDENTIAL).claim(UUID(job_id), new_trace_id())
+    assert answer.job is not None
+    return answer.job
+
+
+def test_a_count_reports_each_sources_passage_and_record_points_apart_in_the_inputs_order(
+    stand_in: StandIn, capsys: pytest.CaptureFixture[str]
+) -> None:
+    client = QdrantClient(":memory:")
+    passages = store.PassageStore(client)
+    passages.ensure_collection()
+    empty = "0195a3c0-0000-7000-8000-0000000000ff"
+    passages.upsert(
+        [
+            point(str(uuid.uuid4())),
+            point(str(uuid.uuid4())),
+            dataclasses_replace(point(str(uuid.uuid4())), record_type="spell"),
+            # The artifact's one point: a record point.
+            dataclasses_replace(point(ARTIFACT, source=ARTIFACT), kind="artifact", record_type="item"),
+            # Another owner's points of the same source are never counted.
+            dataclasses_replace(point(str(uuid.uuid4())), owner=OTHER_OWNER),
+            dataclasses_replace(point(str(uuid.uuid4())), owner=OTHER_OWNER, record_type="rule"),
+            point(str(uuid.uuid4()), source=OTHER_SOURCE),
+        ]
+    )
+    handler = handlers.handlers_for(check_settings({"GMSHIELD_MODE": "test"}))[indexing.COUNT]
+    assert isinstance(handler, indexing.IndexCount)
+    job = offer_count(stand_in, {"owner": OWNER.upper(), "sources": [ARTIFACT, SOURCE.upper(), empty]})
+
+    outcome = indexing.IndexCount(lambda: local(client))(job, threading.Event())
+
+    assert outcome.outcome == "done"
+    assert outcome.result == {
+        "counts": [
+            {"source": ARTIFACT, "passages": 0, "records": 1},
+            {"source": SOURCE, "passages": 2, "records": 1},
+            {"source": empty, "passages": 0, "records": 0},
+        ]
+    }
+    # The backend's stand-in takes it as the backend reads it, and nothing was written or removed.
+    assert JobsApi(stand_in.url, CREDENTIAL).report(job, outcome).status == 204
+    assert stand_in.jobs[str(job.job_id)].state == "done"
+    assert client.count("passages", exact=True).count == 7
+    done = [line for line in log_lines(capsys.readouterr().out) if line["event"] == "index.count_done"]
+    assert {key: done[-1][key] for key in ("jobId", "owner", "sources", "passages", "records")} == {
+        "jobId": str(job.job_id),
+        "owner": OWNER,
+        "sources": 3,
+        "passages": 2,
+        "records": 2,
+    }
+
+
+def test_a_count_of_a_deleted_collection_reports_zeros_and_creates_the_collection(stand_in: StandIn) -> None:
+    client = QdrantClient(":memory:")
+    job = offer_count(stand_in, {"owner": OWNER, "sources": [SOURCE]})
+    outcome = indexing.IndexCount(lambda: local(client))(job, threading.Event())
+    assert outcome.result == {"counts": [{"source": SOURCE, "passages": 0, "records": 0}]}
+    assert client.collection_exists("passages")
+
+
+@pytest.mark.parametrize(
+    "job_input",
+    [
+        {},
+        {"owner": OWNER},
+        {"owner": OWNER, "sources": []},
+        {"owner": OWNER, "sources": SOURCE},
+        {"owner": OWNER, "sources": [SOURCE, SOURCE.upper()]},
+        {"owner": OWNER, "sources": ["not-an-id"]},
+        {"owner": OWNER, "sources": [None]},
+        {"owner": "not-an-id", "sources": [SOURCE]},
+        {"sources": [SOURCE]},
+        {"owner": OWNER, "sources": [str(uuid.uuid4()) for _ in range(indexing.MAX_COUNT_SOURCES + 1)]},
+    ],
+)
+def test_a_count_input_that_is_not_the_backends_fails_without_a_retry(
+    stand_in: StandIn, job_input: dict[str, Any]
+) -> None:
+    client = QdrantClient(":memory:")
+    outcome = indexing.IndexCount(lambda: local(client))(offer_count(stand_in, job_input), threading.Event())
+    assert (outcome.outcome, outcome.code, outcome.retry) == ("failed", "index.input_invalid", False)
+
+
+def test_a_count_of_the_most_sources_is_read() -> None:
+    sources = [str(uuid.uuid4()) for _ in range(indexing.MAX_COUNT_SOURCES)]
+    checked = indexing.count_input({"owner": OWNER, "sources": sources})
+    assert checked.sources == tuple(sources)
+
+
+def test_a_count_with_qdrant_down_is_retryable(stand_in: StandIn, capsys: pytest.CaptureFixture[str]) -> None:
+    down = IndexSettings(qdrant_url="http://127.0.0.1:9")
+    counting = indexing.IndexCount(lambda: store.passage_store(down))
+    outcome = counting(offer_count(stand_in, {"owner": OWNER, "sources": [SOURCE]}), threading.Event())
+    assert (outcome.outcome, outcome.code, outcome.retry) == ("failed", "index.store_unavailable", None)
+    failed = [line for line in log_lines(capsys.readouterr().out) if line["event"] == "index.count_failed"]
+    assert failed and failed[-1]["code"] == "index.store_unavailable"
+
+
+def test_the_stand_in_refuses_a_count_the_backend_would_refuse(stand_in: StandIn) -> None:
+    api = JobsApi(stand_in.url, CREDENTIAL)
+    refused: list[dict[str, Any]] = [
+        {},
+        {"counts": []},
+        {"counts": [{"source": OTHER_SOURCE, "passages": 1, "records": 0}]},
+        {"counts": [{"source": SOURCE, "passages": -1, "records": 0}]},
+        {"counts": [{"source": SOURCE, "passages": 1.5, "records": 0}]},
+        {"counts": [{"source": SOURCE, "passages": 1}]},
+    ]
+    for result in refused:
+        job = offer_count(stand_in, {"owner": OWNER, "sources": [SOURCE]})
+        assert api.report(job, Outcome.done(result)).code == "job.result_invalid"
+
+
+def test_a_cancelled_count_stops_before_its_next_source(stand_in: StandIn) -> None:
+    cancel = threading.Event()
+    cancel.set()
+    job = offer_count(stand_in, {"owner": OWNER, "sources": [SOURCE, OTHER_SOURCE]})
+    outcome = indexing.IndexCount(lambda: local(QdrantClient(":memory:")))(job, cancel)
+    assert (outcome.outcome, outcome.code) == ("failed", "index.cancelled")

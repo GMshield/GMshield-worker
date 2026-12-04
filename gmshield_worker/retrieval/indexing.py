@@ -34,6 +34,14 @@ id too. `index.artifact_removal` deletes an artifact's points by owner and sourc
 its own only because the backend's handler of `index.removal` keys on a material version. A backend before 1.24.0
 creates neither.
 
+`index.count` (Story 10.6 part A, internal contract 1.33.0): the claim input is `{owner, sources}`, 1 to
+`MAX_COUNT_SOURCES` distinct source ids (material versions and artifacts) of that owner. Each source's points are
+counted exactly by owner and source (`PassageStore.count_split`), and the result is `{counts: [{source, passages,
+records}]}` in the input's order: the points with no `record_type` and the record or artifact points; the claim's
+cancellation is checked between sources. No point is written or removed (the collection is created when it is
+missing, as for every index job); the backend compares the counts with what each source should hold and indexes a
+short one again. A backend before 1.33.0 never creates one.
+
 Failures: an input that is not the backend's fails with `INPUT_INVALID` and `retry: false`; a passage or a record
 still too long after its splits with `index.passage_too_long` and `retry: false`; Ollama with
 `index.embedding_unavailable`, Qdrant with `index.store_unavailable` and the backend's input route with
@@ -72,6 +80,10 @@ ARTIFACT = "index.artifact"
 ARTIFACT_REMOVAL = "index.artifact_removal"
 # Story 8.7 part A: an account's deletion removes every point of its owner.
 OWNER_REMOVAL = "index.owner_removal"
+# Story 10.6 part A: the backend asks how many points each of an owner's indexed sources holds.
+COUNT = "index.count"
+# The most sources one count names, as the backend lists them.
+MAX_COUNT_SOURCES = 500
 # The most ids one record removal names: the backend sends one per deleted record.
 MAX_REMOVAL_IDS = 100
 UNIT = "worker.index"
@@ -223,6 +235,24 @@ def record_removal_input(raw: dict[str, Any]) -> RecordRemovalInput:
     if len(set(checked)) != len(checked):
         raise InputInvalid
     return RecordRemovalInput(owner=_uuid(raw.get("owner")), source=_uuid(raw.get("source")), ids=checked)
+
+
+@dataclass(frozen=True)
+class CountInput:
+    owner: str
+    sources: tuple[str, ...]
+
+
+def count_input(raw: dict[str, Any]) -> CountInput:
+    """The `index.count` input, checked: an owner and 1 to `MAX_COUNT_SOURCES` distinct UUID sources; `InputInvalid`
+    otherwise."""
+    sources = raw.get("sources")
+    if not isinstance(sources, list) or not 1 <= len(sources) <= MAX_COUNT_SOURCES:
+        raise InputInvalid
+    checked = tuple(_uuid(item) for item in sources)
+    if len(set(checked)) != len(checked):
+        raise InputInvalid
+    return CountInput(owner=_uuid(raw.get("owner")), sources=checked)
 
 
 def _lines(body: bytes) -> list[dict[str, Any]]:
@@ -464,6 +494,39 @@ class IndexOwnerRemoval:
             return _failure(error, log, job_id, "index.owner_removal_failed")
         log.info("index.owner_removal_done", jobId=job_id, owner=owner)
         return Outcome.done({})
+
+
+@dataclass
+class IndexCount:
+    """The `index.count` handler (Story 10.6 part A): counts each listed source's points, passages and records apart."""
+
+    stores: StoreFactory
+
+    def __call__(self, job: ClaimedJob, cancel: threading.Event, /) -> Outcome:
+        log = TraceLog(UNIT, job.trace_id)
+        job_id = str(job.job_id)
+        try:
+            checked = count_input(job.input)
+            counts: list[dict[str, Any]] = []
+            with self.stores() as store:
+                store.ensure_collection()
+                for source in checked.sources:
+                    if cancel.is_set():
+                        log.warn("index.count_cancelled", jobId=job_id, counted=len(counts))
+                        return _failed(CANCELLED, retry=True)
+                    passages, records = store.count_split(checked.owner, source)
+                    counts.append({"source": source, "passages": passages, "records": records})
+        except (InputInvalid, StoreFailed) as error:
+            return _failure(error, log, job_id, "index.count_failed")
+        log.info(
+            "index.count_done",
+            jobId=job_id,
+            owner=checked.owner,
+            sources=len(counts),
+            passages=sum(count["passages"] for count in counts),
+            records=sum(count["records"] for count in counts),
+        )
+        return Outcome.done({"counts": counts})
 
 
 def _failure(error: Exception, log: TraceLog, job_id: str, event: str) -> Outcome:
