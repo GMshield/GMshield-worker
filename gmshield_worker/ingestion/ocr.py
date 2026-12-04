@@ -232,7 +232,8 @@ def readable_words(command: str, picture: np.ndarray, degrees: int, target: Path
             check=True,
             timeout=READ_SECONDS,
         )
-    except OSError, ValueError, subprocess.SubprocessError:
+    # Parentheses kept (fmt: skip): Semgrep cannot parse the bare PEP 758 form here and skips the line.
+    except (OSError, ValueError, subprocess.SubprocessError):  # fmt: skip
         return 0
     finally:
         target.unlink(missing_ok=True)
