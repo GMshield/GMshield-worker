@@ -2418,6 +2418,40 @@ def test_a_tier_of_the_sample_library_is_searched_as_its_owner_with_its_key_and_
     assert lib.outside_ids.isdisjoint(tiers)
 
 
+def sources_of(query: dict[str, Any]) -> list[str]:
+    must = query["query_filter"].must
+    return list(next(item.match.any for item in must if item.key == "source"))
+
+
+def is_records_query(query: dict[str, Any]) -> bool:
+    must_not: object = query["query_filter"].must_not
+    return must_not == [models.IsEmptyCondition(is_empty=models.PayloadField(key="record_type"))]
+
+
+def test_with_a_record_reader_every_query_of_the_sample_tier_records_included_is_its_owners(
+    stand_in: StandIn,
+) -> None:
+    serve_fixtures(stand_in)
+    lib = sample_library()
+
+    find_sources(stand_in, lib, QUESTIONS["q-pt-exhaustion"].question, [tier("campaign", [PT]), sample_tier([SRD])])
+
+    queries = lib.spy.queries
+    system = [query for query in queries if sources_of(query) == [SRD]]
+    campaign = [query for query in queries if sources_of(query) == [PT]]
+    assert len(system) + len(campaign) == len(queries)
+    # The passages query and the records-only query of each tier.
+    assert [is_records_query(query) for query in system] == [False, True]
+    assert [is_records_query(query) for query in campaign] == [False, True]
+    assert {owner_of(query) for query in system} == {SAMPLE_OWNER}
+    assert {owner_of(query) for query in campaign} == {OWNER}
+    for query in system:
+        assert all(
+            models.FieldCondition(key="owner", match=models.MatchValue(value=SAMPLE_OWNER)) in prefetch.filter.must
+            for prefetch in query["prefetch"]
+        )
+
+
 def test_without_its_own_owner_a_tier_is_the_askers_as_before(stand_in: StandIn) -> None:
     serve_fixtures(stand_in)
     lib = sample_library()
