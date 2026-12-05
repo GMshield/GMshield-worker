@@ -48,7 +48,13 @@ from types import FrameType
 from typing import Any, Protocol
 
 from gmshield_worker import health
-from gmshield_worker.backend.client import RecipeAnswer, VersionAnswer, fetch_contract_version, state_index_recipe
+from gmshield_worker.backend.client import (
+    RecipeAnswer,
+    VersionAnswer,
+    backend_httpx_args,
+    fetch_contract_version,
+    state_index_recipe,
+)
 from gmshield_worker.backend.contract import (
     INDEX_RECIPE_CONTRACT_VERSION,
     MINIMUM_BACKEND_CONTRACT_VERSION,
@@ -283,6 +289,7 @@ def run(
         minimumContractVersion=MINIMUM_BACKEND_CONTRACT_VERSION,
         interactiveCapacity=settings.interactive_capacity,
         redisTls=settings.redis.tls,
+        backendTls=settings.backend_ca_file is not None,
     )
     try:
         empty_work_dir(settings.work_dir, trace_id)
@@ -293,14 +300,18 @@ def run(
     sweep = sweep_factory(settings.work_dir, trace_id)
     sweep.start()
     lanes = lanes_factory(settings, trace_id)
+    # For an https backend: the private authority's certificate, read once for the two calls of the supervisor.
+    backend_tls = backend_httpx_args(settings)
     try:
         Supervisor(
             backend_url=settings.backend_url,
             trace_id=trace_id,
             stop=stop,
             health_file=health_file,
-            fetch=fetch or partial(fetch_contract_version, credential=settings.worker_credential),
-            state_recipe=state_recipe or partial(state_index_recipe, credential=settings.worker_credential),
+            fetch=fetch
+            or partial(fetch_contract_version, credential=settings.worker_credential, httpx_args=backend_tls),
+            state_recipe=state_recipe
+            or partial(state_index_recipe, credential=settings.worker_credential, httpx_args=backend_tls),
             rng=rng,
             backoff_initial=backoff_initial,
             recheck_seconds=recheck_seconds,

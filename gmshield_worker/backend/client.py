@@ -6,6 +6,10 @@ after 2 seconds, follows no redirect, and ignores proxy settings from the enviro
 connects to the backend's address and nowhere else. A renewal and an outcome also send the claim's
 grant in `X-Job-Grant`, and carry the job's own trace id.
 
+When the backend's address is https (L9 part A), `backend_httpx_args` gives every such client, and the files' one,
+the TLS context that trusts the private authority only: a backend that shows another authority's certificate, or one
+for another name, is a transport failure like any other, and nothing is ever sent unverified.
+
 Every call returns what the backend answered (the status, and the problem's code when it refused).
 A transport failure, or an answer that is not the contract's, raises for the caller, who treats it
 as no answer at all.
@@ -59,8 +63,18 @@ from gmshield_worker.log import parse_traceparent, traceparent
 from gmshield_worker.models.output import Citation, StreamedEvent, TextDelta, TierMark, Usage
 from gmshield_worker.models.providers import ModelChoice
 from gmshield_worker.retrieval.recipe import INDEX_RECIPE
+from gmshield_worker.settings import Settings, backend_tls_context
 
 REQUEST_TIMEOUT_SECONDS = 2.0
+
+
+def backend_httpx_args(settings: Settings) -> Mapping[str, Any] | None:
+    """The httpx arguments of every call to this backend (`JobsApi`, `JobFiles`, the version check, the recipe):
+    for an https address, verification against the private authority's certificate only (TLS 1.3, chain and host
+    name); for an http one, none. The certificate is read here, once: build the arguments once and share them."""
+    if settings.backend_ca_file is None:
+        return None
+    return {"verify": backend_tls_context(settings.backend_ca_file)}
 
 
 def backend_client(
@@ -70,13 +84,17 @@ def backend_client(
     headers = {"traceparent": traceparent(trace_id), "accept": "application/json"}
     if credential is not None:
         headers["authorization"] = f"Bearer {credential}"
+    args: dict[str, Any] = {"trust_env": False, **(httpx_args or {})}
+    # The generated client gives httpx its own `verify`: the TLS context of `backend_httpx_args` goes through it.
+    verify = args.pop("verify", True)
     return Client(
         base_url=base_url,
         headers=headers,
         timeout=httpx.Timeout(REQUEST_TIMEOUT_SECONDS),
         follow_redirects=False,
         raise_on_unexpected_status=False,
-        httpx_args={"trust_env": False, **(httpx_args or {})},
+        verify_ssl=verify,
+        httpx_args=args,
     )
 
 
