@@ -73,6 +73,7 @@ import itertools
 import json
 import re
 import secrets
+import ssl
 import threading
 import time
 import uuid
@@ -982,9 +983,9 @@ def _route(state: StandIn, method: str, path: str, headers: dict[str, str], body
         return _jobs(state, path, headers, body)
 
 
-@pytest.fixture
-def stand_in() -> Iterator[StandIn]:
-    state = StandIn()
+def serving(state: StandIn, tls: ssl.SSLContext | None = None) -> Iterator[StandIn]:
+    """Serves the stand-in on a free local port until the caller is done: over plain HTTP, or over TLS with the given
+    server context (L9 part A: the worker's verified calls to an https backend)."""
 
     class Handler(BaseHTTPRequestHandler):
         def _answer(self, method: str) -> None:
@@ -1026,7 +1027,9 @@ def stand_in() -> Iterator[StandIn]:
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    state.url = f"http://127.0.0.1:{server.server_address[1]}"
+    if tls is not None:
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+    state.url = f"{'https' if tls is not None else 'http'}://127.0.0.1:{server.server_address[1]}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -1034,6 +1037,11 @@ def stand_in() -> Iterator[StandIn]:
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture
+def stand_in() -> Iterator[StandIn]:
+    yield from serving(StandIn())
 
 
 @pytest.fixture(autouse=True)

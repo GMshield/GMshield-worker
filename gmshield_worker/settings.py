@@ -6,6 +6,10 @@
   without an account, a password or TLS (`GMSHIELD_REDIS_HOST` and `GMSHIELD_REDIS_PORT` may move
   it), and the worker's credential is the fixed, public test-mode
   value that the backend's test mode knows.
+- L9 part A, in both modes: when `GMSHIELD_BACKEND_URL` is an `https` address, every call to the backend is verified,
+  chain and host name, against the private authority's certificate (`/run/gmshield/certs/ca.crt`) and nothing else.
+  A certificate that is missing, unreadable or not a certificate refuses the start (`setting.invalid`,
+  `GMSHIELD_BACKEND_URL`): an `https` address is never called unverified.
 - No mode: every setting in `REQUIRED_SETTINGS` and every secret in `REQUIRED_SECRETS` are
   required. Redis is reached over TLS verified against the private authority's certificate
   (`/run/gmshield/certs/ca.crt`) unless `GMSHIELD_REDIS_TLS=false`, which only the development
@@ -37,6 +41,7 @@ A refusal names settings and never holds a value.
 from __future__ import annotations
 
 import re
+import ssl
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -72,7 +77,8 @@ DEFAULT_WORK_DIR = "/var/lib/gmshield-worker/work"
 DEFAULT_REDIS_PORT = 6379
 DEFAULT_INTERACTIVE_CAPACITY = 2
 MAX_INTERACTIVE_CAPACITY = 16
-# The private authority's certificate, mounted read-only by the pipeline (`certs = true`): Redis and Qdrant.
+# The private authority's certificate, mounted read-only by the pipeline (`certs = true`): Redis, Qdrant and, from
+# L9 part A, the backend when its address is https.
 REDIS_CA_FILE = "/run/gmshield/certs/ca.crt"
 CA_FILE = REDIS_CA_FILE
 
@@ -178,6 +184,8 @@ class Settings:
     test_mode: bool
     backend_url: str
     work_dir: str
+    # The private authority's certificate that every backend call is verified against; `None` for an http address.
+    backend_ca_file: str | None = None
     redis: RedisSettings = field(default_factory=RedisSettings)
     index: IndexSettings = field(default_factory=IndexSettings)
     interactive_capacity: int = DEFAULT_INTERACTIVE_CAPACITY
@@ -226,6 +234,26 @@ def _is_http_url(value: str) -> bool:
         and not url.query
         and not url.fragment
     )
+
+
+def backend_tls_context(ca_file: str) -> ssl.SSLContext:
+    """The TLS context of the calls to an https backend: TLS 1.3, the chain and the host name verified, and the
+    private authority's certificate as the only trusted one (the system's authorities are not loaded). Raises
+    `OSError` or `ssl.SSLError` when the file cannot be read or holds no certificate."""
+    context = ssl.create_default_context(cafile=ca_file)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    return context
+
+
+def _backend_ca_file(backend_url: str, ca_file: str) -> str | None:
+    """The certificate an https backend is verified against, `None` for http; refuses when it cannot be used."""
+    if urlsplit(backend_url).scheme != "https":
+        return None
+    try:
+        backend_tls_context(ca_file)
+    except OSError:  # missing, unreadable or not a certificate (ssl.SSLError is one); the cause is never printed
+        raise SettingsRefused("setting.invalid", [BACKEND_URL]) from None
+    return ca_file
 
 
 def _whole_number(value: str | None, default: int, low: int, high: int) -> int | None:
@@ -322,8 +350,9 @@ def _model_keys(environment: Mapping[str, str], test_mode: bool) -> ModelKeys:
     )
 
 
-def check_settings(environment: Mapping[str, str]) -> Settings:
-    """The settings, or a `SettingsRefused` that names what is wrong."""
+def check_settings(environment: Mapping[str, str], *, ca_file: str | None = None) -> Settings:
+    """The settings, or a `SettingsRefused` that names what is wrong. `ca_file` is where the private authority's
+    certificate is looked for when the backend's address is https: `CA_FILE` unless the tests give theirs."""
     mode = environment.get(MODE)
     test_mode = _present(mode)
     if test_mode and mode != TEST_MODE:
@@ -339,6 +368,7 @@ def check_settings(environment: Mapping[str, str]) -> Settings:
     backend_url = configured_url.strip() if configured_url and _present(configured_url) else TEST_MODE_BACKEND_URL
     if not _is_http_url(backend_url):
         raise SettingsRefused("setting.invalid", [BACKEND_URL])
+    backend_ca_file = _backend_ca_file(backend_url, ca_file or CA_FILE)
 
     configured_dir = environment.get(WORK_DIR)
     work_dir = configured_dir.strip() if configured_dir and _present(configured_dir) else DEFAULT_WORK_DIR
@@ -365,6 +395,7 @@ def check_settings(environment: Mapping[str, str]) -> Settings:
         test_mode=test_mode,
         backend_url=backend_url.rstrip("/"),
         work_dir=str(path),
+        backend_ca_file=backend_ca_file,
         redis=_redis_settings(environment, test_mode),
         index=_index_settings(environment, test_mode),
         interactive_capacity=capacity,

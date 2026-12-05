@@ -851,7 +851,7 @@ lockfile and the production image:
 
 | Setting | Meaning |
 |---|---|
-| `GMSHIELD_BACKEND_URL` | the backend's address, `http` or `https`, without credentials (required outside test mode) |
+| `GMSHIELD_BACKEND_URL` | the backend's address, `http` or `https`, without credentials (required outside test mode). An `https` address (L9 part A; production: `https://gmshield-backend:8443`) is verified on every call, JSON and files, chain and host name, against `/run/gmshield/certs/ca.crt` only, over TLS 1.3; without a usable certificate there the start is refused (`setting.invalid`, in both modes) |
 | `GMSHIELD_AZURE_OPENAI_API_KEY`, `GMSHIELD_AZURE_OPENAI_BASE_URL` | Azure OpenAI (Story 2.10; the key is secret): the key, and the resource's v1 URL `https://<resource>.openai.azure.com/openai/v1/` (https, that path, no query); a key without the URL is refused (`setting.missing`), a URL that is not one too (`setting.invalid`) |
 | `GMSHIELD_ANTHROPIC_API_KEY`, `GMSHIELD_OPENAI_API_KEY` | Anthropic's and OpenAI's keys (Story 2.10; secret) |
 | `GMSHIELD_WORKER_CREDENTIAL` | the worker's credential for `/internal/v1` (required outside test mode; secret): 32 to 512 characters of `A-Z a-z 0-9 . _ ~ + / = -`, the same value as the backend's |
@@ -963,11 +963,14 @@ Reports for every run are kept by the pipeline; see [GMshield-pipeline](https://
 
 ## Pipeline contract
 
-In production (Story 1.6) the worker joins `gmshield-work` (the backend at
-`http://gmshield-backend:8080`, Redis, later Qdrant), `gmshield-model` (Ollama on the network's
-gateway) and `gmshield-outbound` (the model provider), runs as 10001 with a read-only root
+In production (Story 1.6) the worker joins `gmshield-work` (the backend, Redis, later Qdrant), `gmshield-model`
+(Ollama on the network's gateway) and `gmshield-outbound` (the model provider), runs as 10001 with a read-only root
 filesystem and every capability dropped, and finds the private authority's certificate at
-`/run/gmshield/certs/ca.crt`. `~/gmshield-ci/secrets/worker.env` holds its Redis account
+`/run/gmshield/certs/ca.crt`. The backend's address is `GMSHIELD_BACKEND_URL` in `worker.env`:
+`http://gmshield-backend:8080` until the deployed backend serves HTTPS, then (L9 part A) `deploy/data-credentials.sh`
+moves it to `https://gmshield-backend:8443`, and the worker verifies the backend's leaf against that certificate: a
+backend that shows another authority's leaf, or one for another name, is unreachable to it (`backend.unreachable`,
+retried), and nothing is sent to it. The `startup.checked` line says which it is (`backendTls`). `~/gmshield-ci/secrets/worker.env` holds its Redis account
 (`worker`, consumer-group commands on the two work streams only), the worker's credential (the same
 value as in `backend.env`, written by `deploy/data-credentials.sh`; Dalton reruns it at the first
 release that carries Story 1.12) and the Qdrant API key, which the worker does not use until Epic 2.
