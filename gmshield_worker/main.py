@@ -65,7 +65,15 @@ from gmshield_worker.ingestion.sandbox import SandboxUnavailable, make_non_dumpa
 from gmshield_worker.lanes import build_lanes
 from gmshield_worker.log import log_event, new_trace_id
 from gmshield_worker.retrieval.recipe import INDEX_RECIPE
-from gmshield_worker.settings import WORK_DIR, Settings, SettingsRefused, check_settings, check_tracing
+from gmshield_worker.settings import (
+    SECRETS_DIR,
+    WORK_DIR,
+    Settings,
+    SettingsRefused,
+    check_settings,
+    check_tracing,
+    with_secret_files,
+)
 from gmshield_worker.workdir import WorkDirSweep, WorkDirUnusable, empty_work_dir
 
 UNIT = "worker.supervisor"
@@ -262,8 +270,10 @@ def run(
     lanes_factory: LanesFactory = build_lanes,
     sweep_factory: SweepFactory = WorkDirSweep,
     non_dumpable: Callable[[], None] = make_non_dumpable,
+    secrets_dir: str | Path = SECRETS_DIR,
 ) -> int:
-    """Runs the worker until `stop` is set. Returns the exit status."""
+    """Runs the worker until `stop` is set. Returns the exit status. The secrets may also come as files in
+    `secrets_dir` (F17 part A); they are read into the settings only, never into `os.environ`."""
     trace_id = new_trace_id()
     try:
         non_dumpable()
@@ -273,7 +283,7 @@ def run(
     health.mark_unhealthy(health_file)
     try:
         check_tracing(environment)
-        settings = check_settings(environment)
+        settings = check_settings(with_secret_files(environment, secrets_dir))
     except SettingsRefused as refused:
         log_event("ERROR", UNIT, "startup.refused", trace_id, reason=refused.reason, settings=refused.settings)
         return REFUSED_EXIT_STATUS
