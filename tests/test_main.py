@@ -611,3 +611,80 @@ def test_a_worker_that_cannot_become_non_dumpable_refuses_to_start(
     )
     assert status == 78
     assert log_lines(capsys.readouterr().err)[-1]["reason"] == "process.dumpable"
+
+
+# ---- F17 part A: the secrets as files
+
+
+def test_the_secrets_as_files_start_the_worker_and_its_credential_reaches_the_backend(
+    stand_in: StandIn, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    credential = "f17" * 20 + "beef"
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "GMSHIELD_WORKER_CREDENTIAL").write_text(credential + "\n", encoding="utf-8")
+    (secrets / "GMSHIELD_REDIS_PASSWORD").write_text("redis-password-from-a-file\r\n", encoding="utf-8")
+    (secrets / "GMSHIELD_QDRANT_API_KEY").write_text("qdrant-key-from-a-file", encoding="utf-8")
+    (secrets / "GMSHIELD_AZURE_OPENAI_API_KEY").write_text("azure-key-from-a-file\n", encoding="utf-8")
+    environment = {
+        "GMSHIELD_BACKEND_URL": stand_in.url,
+        "GMSHIELD_WORK_DIR": str(tmp_path / "work"),
+        "GMSHIELD_REDIS_HOST": "redis",
+        "GMSHIELD_REDIS_USERNAME": "worker",
+        "GMSHIELD_OLLAMA_URL": "http://ollama:11434",
+        "GMSHIELD_QDRANT_URL": "http://qdrant:6333",
+        "GMSHIELD_AZURE_OPENAI_BASE_URL": "https://resource.openai.azure.com/openai/v1/",
+    }
+    stand_in.credential = credential
+
+    health_file = tmp_path / "healthy"
+    with running(environment, health_file, secrets_dir=secrets) as result:
+        wait_for(lambda: health.is_healthy(health_file))
+    assert result["status"] == 0
+    assert stand_in.requests
+    assert all(request["authorization"] == f"Bearer {credential}" for request in stand_in.requests)
+    output = capsys.readouterr()
+    checked = next(line for line in log_lines(output.out) if line["event"] == "startup.checked")
+    assert (checked["testMode"], checked["providers"]) == (False, ["azure-openai"])
+    for value in (credential, "from-a-file"):
+        assert value not in output.out + output.err
+    assert "GMSHIELD_WORKER_CREDENTIAL" not in os.environ
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (
+            {"GMSHIELD_QDRANT_API_KEY": "from-the-environment"},
+            {"GMSHIELD_QDRANT_API_KEY": "from-a-file"},
+            "setting.environment_and_file",
+            ["GMSHIELD_QDRANT_API_KEY"],
+        ),
+        ({}, {"GMSHIELD_REDIS_PASSWORD": "a" * (64 * 1024 + 1)}, "setting.file_unusable", ["GMSHIELD_REDIS_PASSWORD"]),
+        (
+            {"GMSHIELD_MODE": "test"},
+            {"GMSHIELD_OPENAI_API_KEY": "from-a-file"},
+            "mode.test_with_production_secret",
+            ["GMSHIELD_MODE", "GMSHIELD_OPENAI_API_KEY"],
+        ),
+    ],
+)
+def test_a_secret_file_that_cannot_be_taken_refuses_the_start_by_name(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: tuple[dict[str, str], dict[str, str], str, list[str]],
+) -> None:
+    environment, files, reason, settings = case
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    for name, content in files.items():
+        (secrets / name).write_text(content, encoding="utf-8")
+    status = main.run(
+        environment, threading.Event(), health_file=tmp_path / "healthy", lanes_factory=no_lanes, secrets_dir=secrets
+    )
+    assert status == 78
+    captured = capsys.readouterr()
+    refused = log_lines(captured.err)[-1]
+    assert (refused["event"], refused["reason"], refused["settings"]) == ("startup.refused", reason, settings)
+    assert "from-a-file" not in captured.out + captured.err
+    assert "aaaa" not in captured.out + captured.err

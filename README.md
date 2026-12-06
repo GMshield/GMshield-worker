@@ -880,6 +880,24 @@ mode knows, and the stand-ins `http://stand-in-ollama:11434` and `http://stand-i
 unless `GMSHIELD_OLLAMA_URL` or `GMSHIELD_QDRANT_URL` is set. A worker credential that is the test-mode
 value is refused outside test mode.
 
+### Secrets as files
+
+Security report F17 part A. The worker's secrets (`FILE_SECRETS` in `settings.py`: `GMSHIELD_WORKER_CREDENTIAL`,
+`GMSHIELD_REDIS_PASSWORD`, `GMSHIELD_QDRANT_API_KEY`, `GMSHIELD_AZURE_OPENAI_API_KEY`, `GMSHIELD_ANTHROPIC_API_KEY`,
+`GMSHIELD_OPENAI_API_KEY`) may also come as a file named after the setting in the fixed folder `/run/gmshield/secrets`,
+beside `/run/gmshield/certs`. Without the folder nothing changes. Any other file in it is ignored.
+
+- The value is the file's whole content (UTF-8) with one trailing line end (`\n` or `\r\n`) removed. It then meets
+  the same checks and trimming as the same value from the environment; an empty or blank file counts as unset.
+- Refused, naming the setting and never a value or a file's content: the same name both in the environment (not
+  blank) and in a file (`setting.environment_and_file`); a listed file that cannot be read, is not a regular file (a
+  directory, a link to nothing) or is larger than 64 KiB, or is not UTF-8 (`setting.file_unusable`); any secret file
+  beside test mode (`mode.test_with_production_secret`; a secret variable beside test mode is still ignored, as before).
+- A value from a file goes into the settings only, never into `os.environ`, so no child process (the parsing and OCR
+  children included) inherits it.
+
+The pipeline does not mount the folder yet (F17 part B): until then every secret comes from `worker.env`.
+
 ## Internal API client
 
 `openapi-python-client` generates the client and its models from `contracts/internal.json` into

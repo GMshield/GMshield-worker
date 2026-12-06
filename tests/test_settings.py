@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import pytest
 
 from gmshield_worker.settings import (
@@ -8,7 +11,9 @@ from gmshield_worker.settings import (
     AZURE_OPENAI_BASE_URL,
     BACKEND_URL,
     DEFAULT_WORK_DIR,
+    FILE_SECRETS,
     INTERACTIVE_CAPACITY,
+    MAX_SECRET_FILE_BYTES,
     MODE,
     OLLAMA_URL,
     OPENAI_API_KEY,
@@ -30,6 +35,8 @@ from gmshield_worker.settings import (
     SettingsRefused,
     check_settings,
     check_tracing,
+    read_secret_files,
+    with_secret_files,
 )
 
 CREDENTIAL = "c0ffee" * 10 + "beef"
@@ -352,3 +359,169 @@ def test_trace_settings_that_export_nothing_are_accepted() -> None:
             "OTEL_SERVICE_NAME": "gmshield-worker",
         }
     )
+
+
+# ---- F17 part A: the secrets as files in the secrets folder
+
+
+def _secret(folder: Path, name: str, content: str | bytes) -> Path:
+    path = folder / name
+    if isinstance(content, bytes):
+        path.write_bytes(content)
+    else:
+        path.write_bytes(content.encode("utf-8"))
+    return path
+
+
+def test_without_the_folder_nothing_changes(tmp_path: Path) -> None:
+    assert read_secret_files(COMPLETE, tmp_path / "absent") == {}
+    assert with_secret_files(COMPLETE, tmp_path / "absent") == COMPLETE
+
+
+def test_the_secrets_as_files_start_as_if_from_the_environment(tmp_path: Path) -> None:
+    environment = {name: value for name, value in COMPLETE.items() if name not in FILE_SECRETS}
+    for name in FILE_SECRETS:
+        if name in COMPLETE:
+            _secret(tmp_path, name, COMPLETE[name] + "\n")
+    _secret(tmp_path, "OTHER", "ignored")
+    _secret(tmp_path, BACKEND_URL, "http://elsewhere:8080")
+
+    merged = with_secret_files(environment, tmp_path)
+
+    assert merged == COMPLETE
+    assert check_settings(merged) == check_settings(COMPLETE)
+    assert set(FILE_SECRETS) == {
+        WORKER_CREDENTIAL,
+        REDIS_PASSWORD,
+        QDRANT_API_KEY,
+        AZURE_OPENAI_API_KEY,
+        ANTHROPIC_API_KEY,
+        OPENAI_API_KEY,
+    }
+
+
+@pytest.mark.parametrize(
+    ("content", "value"),
+    [
+        ("key\n", "key"),
+        ("key\r\n", "key"),
+        ("key", "key"),
+        ("key\n\n", "key\n"),
+        (" key \n", " key "),
+        ("key\r", "key\r"),
+    ],
+)
+def test_one_trailing_line_end_is_removed_and_nothing_else(tmp_path: Path, content: str, value: str) -> None:
+    _secret(tmp_path, QDRANT_API_KEY, content)
+    assert read_secret_files({}, tmp_path) == {QDRANT_API_KEY: value}
+
+
+def test_the_value_from_a_file_is_trimmed_and_checked_as_from_the_environment(tmp_path: Path) -> None:
+    environment = {name: value for name, value in COMPLETE.items() if name != WORKER_CREDENTIAL}
+    _secret(tmp_path, WORKER_CREDENTIAL, f"  {CREDENTIAL} \n")
+    assert check_settings(with_secret_files(environment, tmp_path)).worker_credential == CREDENTIAL
+    _secret(tmp_path, WORKER_CREDENTIAL, "too-short-never-printed\r\n")
+    with pytest.raises(SettingsRefused) as refused:
+        check_settings(with_secret_files(environment, tmp_path))
+    assert (refused.value.reason, refused.value.settings) == ("setting.invalid", [WORKER_CREDENTIAL])
+    assert "never-printed" not in str(refused.value)
+
+
+def test_a_name_in_the_environment_and_in_a_file_is_refused_by_name(tmp_path: Path) -> None:
+    _secret(tmp_path, REDIS_PASSWORD, "file-value-never-printed")
+    with pytest.raises(SettingsRefused) as refused:
+        with_secret_files(COMPLETE, tmp_path)
+    assert (refused.value.reason, refused.value.settings) == ("setting.environment_and_file", [REDIS_PASSWORD])
+    assert "never-printed" not in str(refused.value)
+    assert "redis-secret-value" not in str(refused.value)
+
+
+def test_a_blank_variable_beside_a_file_is_no_conflict(tmp_path: Path) -> None:
+    _secret(tmp_path, REDIS_PASSWORD, "from-the-file")
+    assert with_secret_files({**COMPLETE, REDIS_PASSWORD: " "}, tmp_path)[REDIS_PASSWORD] == "from-the-file"
+
+
+def test_an_empty_file_counts_as_unset(tmp_path: Path) -> None:
+    environment = {name: value for name, value in COMPLETE.items() if name != QDRANT_API_KEY}
+    _secret(tmp_path, QDRANT_API_KEY, "")
+    _secret(tmp_path, REDIS_PASSWORD, "\n")
+    assert read_secret_files(environment, tmp_path) == {}
+    with pytest.raises(SettingsRefused) as refused:
+        check_settings(with_secret_files(environment, tmp_path))
+    assert (refused.value.reason, refused.value.settings) == ("setting.missing", [QDRANT_API_KEY])
+
+
+def test_a_directory_under_a_listed_name_is_refused(tmp_path: Path) -> None:
+    (tmp_path / OPENAI_API_KEY).mkdir()
+    with pytest.raises(SettingsRefused) as refused:
+        read_secret_files({}, tmp_path)
+    assert (refused.value.reason, refused.value.settings) == ("setting.file_unusable", [OPENAI_API_KEY])
+
+
+def test_a_file_that_cannot_be_read_is_refused(tmp_path: Path) -> None:
+    path = _secret(tmp_path, WORKER_CREDENTIAL, CREDENTIAL)
+    path.chmod(0)
+    if os.access(path, os.R_OK):
+        pytest.skip("root reads a file of mode 000")
+    with pytest.raises(SettingsRefused) as refused:
+        read_secret_files({}, tmp_path)
+    assert (refused.value.reason, refused.value.settings) == ("setting.file_unusable", [WORKER_CREDENTIAL])
+
+
+def test_a_link_to_nothing_is_refused_and_a_link_to_a_file_is_read(tmp_path: Path) -> None:
+    target = _secret(tmp_path, "elsewhere", "qdrant-key\n")
+    (tmp_path / QDRANT_API_KEY).symlink_to(target)
+    assert read_secret_files({}, tmp_path) == {QDRANT_API_KEY: "qdrant-key"}
+    (tmp_path / REDIS_PASSWORD).symlink_to(tmp_path / "nothing")
+    with pytest.raises(SettingsRefused) as refused:
+        read_secret_files({}, tmp_path)
+    assert (refused.value.reason, refused.value.settings) == ("setting.file_unusable", [REDIS_PASSWORD])
+
+
+def test_a_file_over_64_kib_is_refused_and_one_of_exactly_64_kib_is_read(tmp_path: Path) -> None:
+    _secret(tmp_path, ANTHROPIC_API_KEY, "a" * MAX_SECRET_FILE_BYTES)
+    assert read_secret_files({}, tmp_path) == {ANTHROPIC_API_KEY: "a" * MAX_SECRET_FILE_BYTES}
+    _secret(tmp_path, OPENAI_API_KEY, "a" * (MAX_SECRET_FILE_BYTES + 1))
+    with pytest.raises(SettingsRefused) as refused:
+        read_secret_files({}, tmp_path)
+    assert (refused.value.reason, refused.value.settings) == ("setting.file_unusable", [OPENAI_API_KEY])
+
+
+def test_a_file_that_is_not_utf8_is_refused(tmp_path: Path) -> None:
+    _secret(tmp_path, QDRANT_API_KEY, b"k\xffy")
+    with pytest.raises(SettingsRefused) as refused:
+        read_secret_files({}, tmp_path)
+    assert refused.value.settings == [QDRANT_API_KEY]
+
+
+def test_a_secret_file_beside_test_mode_is_refused(tmp_path: Path) -> None:
+    _secret(tmp_path, AZURE_OPENAI_API_KEY, "azure-key-never-printed")
+    with pytest.raises(SettingsRefused) as refused:
+        with_secret_files({MODE: "test"}, tmp_path)
+    assert (refused.value.reason, refused.value.settings) == (
+        "mode.test_with_production_secret",
+        [MODE, AZURE_OPENAI_API_KEY],
+    )
+    assert "never-printed" not in str(refused.value)
+
+
+def test_another_mode_beside_a_secret_file_is_left_to_check_settings_as_unknown(tmp_path: Path) -> None:
+    _secret(tmp_path, AZURE_OPENAI_API_KEY, "azure-key")
+    merged = with_secret_files({MODE: "prod"}, tmp_path)
+    with pytest.raises(SettingsRefused) as refused:
+        check_settings(merged)
+    assert (refused.value.reason, refused.value.settings) == ("mode.unknown", [MODE])
+
+
+def test_a_blank_file_counts_as_unset_beside_a_set_variable(tmp_path: Path) -> None:
+    _secret(tmp_path, REDIS_PASSWORD, " \t \n")
+    assert read_secret_files(COMPLETE, tmp_path) == {}
+    assert with_secret_files(COMPLETE, tmp_path) == COMPLETE
+
+
+def test_a_value_from_a_file_never_enters_the_process_environment(tmp_path: Path) -> None:
+    _secret(tmp_path, QDRANT_API_KEY, "qdrant-key-from-a-file\n")
+    merged = with_secret_files({}, tmp_path)
+    assert merged == {QDRANT_API_KEY: "qdrant-key-from-a-file"}
+    assert QDRANT_API_KEY not in os.environ
+    assert "qdrant-key-from-a-file" not in os.environ.values()
