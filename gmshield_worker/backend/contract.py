@@ -14,7 +14,53 @@ import re
 # 1.14.0 (Story 3.7): an answer's events may carry a `tier` mark.
 # 1.15.0 (Story 3.8): a question input carries `modelKnowledge`, and a `tier` mark may be `model`.
 # 1.16.0 (Story 3.10): a question input carries `history`, the conversation's earlier turns.
-MINIMUM_BACKEND_CONTRACT_VERSION = "1.16.0"
+# 1.17.0 (Story 4.2): an ingestion records step (the input `passages`, `recordTypes`, a report's `records`) and the
+# usage an outcome carries.
+# 1.18.0 (Story 4.3 part B): a library search's input may carry `recordType`, and its result's ids may name records.
+# 1.19.0 (Story 4.3 part C): an answer reads records by id (`POST …/records`) and a citation may name a `recordId`.
+# 1.20.0 (Story 4.4 part A): a records step's report may carry `proposals`.
+# 1.21.0 (Story 4.4 part B): a record type is any key of `[a-z][a-z0-9_]{0,31}`, a records step's input carries
+# `recordTypeNames` and a question's or a search's input `recordTypes`. The worker reads all three as optional, so the
+# minimum stays at 1.20.0 (deploy order: worker, then frontend, then backend).
+# 1.22.0 (Story 4.5 part B): an `index.record_removal` job deletes a deleted record's points by id. Only a backend at
+# 1.22.0 creates one, so the minimum stays at 1.20.0 (deploy order: worker, then backend, then frontend).
+# 1.23.0 (Story 4.6): an answer resolves its question's terms (`POST …/terms`). A backend before 1.23.0 answers 404,
+# and the search then runs as before, so the minimum stays at 1.20.0 (deploy order: backend, then worker).
+# 1.24.0 (Story 5.1 part B): an `index.artifact` job indexes a GM's artifact as a records run of one record (kind
+# `artifact`), and an `index.artifact_removal` job deletes its points. Only a backend at 1.24.0 creates either, so the
+# minimum stays at 1.20.0 (deploy order: worker, then backend, then frontend).
+# 1.25.0 (Story 5.3 part A): a `content.draft` job writes a draft the GM asked for, with the same input and reads as a
+# `question.answer` job. Only a backend at 1.25.0 creates one, and the worker reads nothing new, so the minimum stays at
+# 1.20.0 (deploy order: backend, then worker, then frontend).
+# 1.26.0 (Story 5.3 part B): a `content.draft` input may carry `recordTypeNames`, and a draft's result carries its
+# `proposal` {name, recordType}. The worker reads the names as optional (each key is its own name without them), and a
+# backend before 1.26.0 ignores a draft's result, so the minimum stays at 1.20.0 (deploy order: backend, then worker).
+# 1.27.0 (Story 5.5 part A): a records read may carry `overrides` (on an artifact) and `overriddenBy` (on a system
+# record). The worker reads both as optional (an older backend sends neither, and answers are as before), so the minimum
+# stays at 1.20.0 (deploy order: backend, then worker, then frontend).
+# 1.28.0 (Story 7.1): a `question.answer` or `content.draft` input may carry `party` ({size?, level?}), the turn's
+# frozen party size and level, which the worker puts in the user turn as data. A backend before 1.28.0 sends none, and
+# the prompt is as before, so the minimum stays at 1.20.0 (deploy order: worker, then backend, then frontend).
+# 1.29.0 (Story 7.5 part A): a `rule.check` job checks a GM's rule against the rule records of its campaign's scope: its
+# input carries `rule` ({name, content}) in place of the question, it reads records by id, and its result carries
+# `conflicts` ([{recordId, disagreement}]). Only a backend at 1.29.0 creates one, so the minimum stays at 1.20.0 (deploy
+# order: backend, then worker, then frontend).
+# 1.30.0 (Story 7.6 part A): a `balance.check` job checks a GM's content against the records of its own type and of the
+# same level in its campaign's scope: its input carries `content` ({name, content}) and `recordType` in place of the
+# question, it reads records by id, and its result carries `level`, `comparableIds` and `values` ([{name, verdict,
+# explanation}]). Only a backend at 1.30.0 creates one, so the minimum stays at 1.20.0 (deploy order: backend, then
+# worker, then frontend).
+# 1.31.0 (Story 8.7 part A): an `index.owner_removal` job ({owner}) deletes every point of a deleted account. Only a
+# backend at 1.31.0 creates one, so the minimum stays at 1.20.0 (deploy order: worker, then backend, then frontend).
+# 1.32.0 (Story 10.4): an entry of a question's, a search's or a check's `tiers` may carry its own `owner` and
+# `tokenKey` (the sample library's reserved owner): that tier is searched as that owner, with the keyword vector of that
+# key. A backend before 1.32.0 sends neither and every tier is the input's owner's, as before, so the minimum stays at
+# 1.20.0 (deploy order: worker, then backend, then frontend).
+# 1.33.0 (Story 10.6 part A): an `index.count` job ({owner, sources}) counts each listed source's points by owner and
+# source, and its result carries `counts` ([{source, passages, records}]): the points with no `record_type` and the
+# record or artifact points. Only a backend at 1.33.0 creates one, so the minimum stays at 1.20.0 (deploy order:
+# worker, then backend, then frontend).
+MINIMUM_BACKEND_CONTRACT_VERSION = "1.20.0"
 # The first contract with `PUT /internal/v1/index-recipe`: the worker states its index recipe at every check only to a
 # backend at least this new, and works as before with an older one (the minimum above stays).
 INDEX_RECIPE_CONTRACT_VERSION = "1.12.0"

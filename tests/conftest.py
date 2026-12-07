@@ -17,13 +17,19 @@ answered 400 `job.result_invalid` otherwise, so a renamed field fails the worker
 includes a next step over every text file (`input: "texts"`), and the passages and outline a report carries; since
 Story 1.19, the page views (`pageViews`), each picture an output of this job. Since Story 2.1 a claim's body, when
 it has one, must state a recipe as the backend reads it (else 400), and each one is kept in `stated_recipes`; a done
-`index.change` outcome must report `indexRecipe` (`index_result_valid`). An index change's passages are an input like
-any other (`offer(inputs={"passages": ...})`).
+`index.change` outcome must report `indexRecipe` (`index_result_valid`), and since Story 10.6 part A a done
+`index.count` one its `counts` as the backend reads them (`count_result_valid`). An index change's passages are an
+input like any other (`offer(inputs={"passages": ...})`).
 
 Since Story 2.3 (contract 1.8.0) it serves `POST .../passages` as the backend's scope does: 1 to 100 ids (else 400
 `job.passages_invalid`), each a passage of `passages` (`StandInPassage`) whose source is in one of the job input's
 `tiers`, else 403 `scope.passage_refused` with nothing returned; each answered once, in the order asked, labelled
 with the tier whose sources hold it. `passages_status` forces a refusal with `passages_code` instead.
+
+Since Story 4.3 part C (contract 1.19.0) it serves `POST .../records` the same way over `records` (`StandInRecord`:
+1 to 100 ids, else 400 `job.records_invalid`; any id not a record of a tier's source 403 `scope.passage_refused`, a
+passage's id included), each with its tier, type key, name, fields, page and section path; `records_status` forces a
+refusal with `records_code`. A citation event names exactly one of `passageId` and `recordId`.
 
 Since Story 2.10 (contract 1.9.0) a claim may state `providers` (at most 8 words of `[a-z0-9-]{1,32}`, else 400), each
 list kept in `stated_providers`. A job offered with `model=` calls a model: its claim answers that `model`, unless the
@@ -49,6 +55,12 @@ from 0, and no other field, else 400 `job.events_invalid`, as the backend does. 
 tier word may be `model`. Unlike the backend, the stand-in keeps a `model` mark whatever the input's `modelKnowledge`,
 so a test sees every mark the worker posts.
 
+Since contract 1.17.0 (Story 4.2) a done `ingestion` outcome may name next `records` steps over the passages of their
+pages (`input: "passages"`, only with the passages that report carries), and a records step's report must carry
+`records` (and no other step's may): each a type of its claim input's `recordTypes`, a non-blank name, name/value
+fields and 1 to 100 distinct ids, each a passage its `passages` input served, within the backend's limits. An outcome
+may carry `usage` (at most 16, as an events batch's), each call's kept once in `usage` by call id.
+
 `main.run` makes the process non-dumpable; an autouse fixture makes the test process dumpable again
 after each test, so one test never changes what the next one sees in `/proc`.
 """
@@ -61,9 +73,11 @@ import itertools
 import json
 import re
 import secrets
+import ssl
 import threading
+import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -75,7 +89,7 @@ PR_SET_DUMPABLE = 4
 PIPELINE_VERSION = re.compile(r"[A-Za-z0-9._-]{1,32}")
 CLAIMS = re.compile(r"/internal/v1/jobs/([0-9a-f-]{36})/claims")
 CLAIM_ROUTE = re.compile(
-    r"/internal/v1/jobs/([0-9a-f-]{36})/claims/([0-9a-f-]{36})/(renewals|outcome|outputs|passages|events)"
+    r"/internal/v1/jobs/([0-9a-f-]{36})/claims/([0-9a-f-]{36})/(renewals|outcome|outputs|passages|records|events|terms)"
 )
 INPUT_ROUTE = re.compile(r"/internal/v1/jobs/([0-9a-f-]{36})/claims/([0-9a-f-]{36})/inputs/([^/]+)")
 
@@ -117,11 +131,28 @@ class StandInPassage:
     page: int
 
 
+@dataclass(frozen=True)
+class StandInRecord:
+    """A record the backend holds (Story 4.3 part C): its source (a version id), type key, name, fields (name, value)
+    in order, first page and section path. Story 5.5 part A: the record it overrides and the artifact that overrides
+    it (contract 1.27.0's `overrides` and `overriddenBy`), each sent only when set; an artifact's source is its own id,
+    which the campaign tier lists, as the backend lists a campaign's artifacts."""
+
+    source: str
+    type: str
+    name: str
+    fields: list[tuple[str, str]]
+    page: int
+    section_path: list[str]
+    overrides: str | None = None
+    overridden_by: str | None = None
+
+
 @dataclass
 class StandIn:
     """Answers `GET /internal/v1/version` with `version`, or with `status` and a raw `body`."""
 
-    version: str = "1.16.0"
+    version: str = "1.20.0"
     status: int = 200
     body: bytes | None = None
     requests: list[dict[str, str]] = field(default_factory=list)
@@ -143,11 +174,19 @@ class StandIn:
     passages: dict[str, StandInPassage] = field(default_factory=dict)
     passages_status: int | None = None
     passages_code: str = "scope.passage_refused"
+    records: dict[str, StandInRecord] = field(default_factory=dict)
+    records_status: int | None = None
+    records_code: str = "scope.passage_refused"
     batches: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     usage: dict[str, dict[str, Any]] = field(default_factory=dict)
     events_status: int | None = None
     events_failures: int | None = None
     stop_after: int | None = None
+    # Story 4.6: what `POST …/terms` answers an answer job: `{recordTypes, names, records}`; None answers 404, as a
+    # backend before contract 1.23.0 does. `terms_status` forces a problem, `terms_delay` holds the answer back.
+    terms: dict[str, Any] | None = None
+    terms_status: int | None = None
+    terms_delay: float = 0.0
     recipe_statements: list[str] = field(default_factory=list)
     recipe_status: int | None = None
 
@@ -292,8 +331,24 @@ def _jobs(state: StandIn, path: str, headers: dict[str, str], body: bytes) -> tu
     job = _granted(state, job_id, claim_id, headers.get("x-job-grant"))
     if job is None:
         return problem(403, "job.grant_refused")
-    answers = {"outputs": _output, "passages": _passages, "outcome": _outcome, "events": _events}
+    if action == "terms":
+        return _terms(state, job, body)
+    answers = {"outputs": _output, "passages": _passages, "records": _records, "outcome": _outcome, "events": _events}
     return _renewal(state, job) if action == "renewals" else answers[action](state, job, body)
+
+
+def _terms(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
+    """`POST …/terms` (Story 4.6): no body; an answer job's (from Story 5.3 part A a draft job's too) resolved terms,
+    any other kind refused."""
+    if state.terms is None:
+        return problem(404, "request.not_found")
+    if body:
+        return problem(400, "request.invalid")
+    if job.kind not in ("question.answer", "content.draft"):
+        return problem(403, "job.terms_refused")
+    if state.terms_status is not None:
+        return problem(state.terms_status, "server.unavailable" if state.terms_status >= 500 else "job.grant_refused")
+    return 200, state.terms
 
 
 def _tier_of(job: StandInJob, source: str) -> str | None:
@@ -329,6 +384,35 @@ def _passages(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
     return 200, {"passages": found}
 
 
+def _records(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
+    ids = json.loads(body).get("ids")
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 100 or any(not isinstance(item, str) for item in ids):
+        return problem(400, "job.records_invalid")
+    if state.records_status is not None:
+        return problem(state.records_status, state.records_code)
+    found = []
+    for record_id in dict.fromkeys(ids):
+        record = state.records.get(record_id)
+        tier = _tier_of(job, record.source) if record is not None else None
+        if record is None or tier is None:
+            return problem(403, "scope.passage_refused")
+        served: dict[str, Any] = {
+            "id": record_id,
+            "tier": tier,
+            "type": record.type,
+            "name": record.name,
+            "fields": [{"name": name, "value": value} for name, value in record.fields],
+            "page": record.page,
+            "sectionPath": record.section_path,
+        }
+        if record.overrides is not None:
+            served["overrides"] = record.overrides
+        if record.overridden_by is not None:
+            served["overriddenBy"] = record.overridden_by
+        found.append(served)
+    return 200, {"records": found}
+
+
 EVENT_TYPES = ("delta", "citation", "tier")
 TIER_WORDS = ("campaign", "system", "other", "model")
 
@@ -342,7 +426,11 @@ def _events_valid(body: dict[str, Any]) -> bool:
             return False
         if event["type"] == "delta" and not (isinstance(event.get("text"), str) and event["text"]):
             return False
-        if event["type"] == "citation" and not (type(event.get("offset")) is int and event["offset"] >= 0):
+        if event["type"] == "citation" and not (
+            type(event.get("offset")) is int
+            and event["offset"] >= 0
+            and (isinstance(event.get("passageId"), str)) != (isinstance(event.get("recordId"), str))
+        ):
             return False
         if event["type"] == "tier" and not (
             event.get("tier") in TIER_WORDS
@@ -424,22 +512,27 @@ def _no_repeats(found: list[tuple[int, int]]) -> bool:
     return all(later[0] > earlier[1] for earlier, later in itertools.pairwise(ordered))
 
 
-def _next_valid(job: StandInJob, following: object, total: int) -> bool:
+def _next_valid(job: StandInJob, following: object, total: int, *, carries: bool = False) -> bool:
     if following is None:
         return True
     if not isinstance(following, list):
         return False
     known = job.output_ids | {job.input.get("inputFileId")}
-    for item in following:
-        if not isinstance(item, dict) or not isinstance(item.get("stage"), str) or not STAGE.fullmatch(item["stage"]):
-            return False
-        first, last = item.get("firstPage"), item.get("lastPage")
-        texts = item.get("input") == "texts"
-        if (first is None) != (last is None) or (not texts and item.get("input") not in known):
-            return False
-        if first is not None and not (_page(first, total) and _page(last, total) and first <= last):
-            return False
-    return True
+    return all(_next_item_valid(item, known, total, carries=carries) for item in following)
+
+
+def _next_item_valid(item: object, known: set[Any], total: int, *, carries: bool) -> bool:
+    if not isinstance(item, dict) or not isinstance(item.get("stage"), str) or not STAGE.fullmatch(item["stage"]):
+        return False
+    first, last = item.get("firstPage"), item.get("lastPage")
+    texts = item.get("input") == "texts"
+    # Story 4.2: a records step reads the passages of its pages, which only a report carrying them may ask.
+    over_passages = item.get("input") == "passages"
+    if over_passages != (item["stage"] == "records") or (over_passages and (first is None or not carries)):
+        return False
+    if (first is None) != (last is None) or (not texts and not over_passages and item.get("input") not in known):
+        return False
+    return first is None or (_page(first, total) and _page(last, total) and first <= last)
 
 
 def _report_total(job: StandInJob, result: dict[str, Any]) -> int | None:
@@ -593,6 +686,98 @@ def _page_views_valid(result: dict[str, Any]) -> bool:
     return all(_view_valid(view, read, seen) for view in views)
 
 
+MAX_RECORDS = 1_000
+MAX_RECORD_NAME = 200
+MAX_FIELDS = 64
+MAX_FIELD_NAME = 200
+MAX_FIELD_VALUE = 8_000
+MAX_RECORD_PASSAGES = 100
+
+
+def _filled(value: object, limit: int) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= limit
+
+
+def _given_passages(job: StandInJob) -> set[str]:
+    """The ids of the passages a records step's `passages` input served."""
+    lines = job.inputs.get("passages", b"").decode("utf-8").splitlines()
+    return {json.loads(line)["id"] for line in lines if line.strip()}
+
+
+def _record_valid(item: object, types: list[str], given: set[str]) -> bool:
+    if not isinstance(item, dict) or item.get("type") not in types or not _filled(item.get("name"), MAX_RECORD_NAME):
+        return False
+    fields, ids = item.get("fields"), item.get("passageIds")
+    if not isinstance(fields, list) or len(fields) > MAX_FIELDS or not isinstance(ids, list):
+        return False
+    if not all(
+        isinstance(pair, dict)
+        and _filled(pair.get("name"), MAX_FIELD_NAME)
+        and _filled(pair.get("value"), MAX_FIELD_VALUE)
+        for pair in fields
+    ):
+        return False
+    return 1 <= len(ids) <= MAX_RECORD_PASSAGES and len(set(ids)) == len(ids) and all(i in given for i in ids)
+
+
+RECORDS_REPORT_KEYS = frozenset({"pipelineVersion", "pageTotal", "records", "proposals", "next"})
+MAX_PROPOSALS = 20
+MAX_PROPOSAL_NAME = 120
+MAX_DEFINITION = 500
+MAX_EXAMPLES = 3
+MAX_QUOTE = 200
+
+
+def _proposal_valid(item: object, given: set[str]) -> bool:
+    """A records report's proposal (Story 4.4) as `IngestionSteps.Report.proposals` takes it: a kind, a name, a
+    definition within its limit, and at most three examples, each a passage id and a quote (whether the quote is in its
+    passage, the backend checks and drops; here a given passage is required too, as the worker only cites those)."""
+    if not isinstance(item, dict) or item.get("kind") not in {"record_type", "term"}:
+        return False
+    name, definition, examples = item.get("name"), item.get("definition", ""), item.get("examples")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= MAX_PROPOSAL_NAME:
+        return False
+    if not isinstance(definition, str) or len(definition) > MAX_DEFINITION:
+        return False
+    if not isinstance(examples, list) or len(examples) > MAX_EXAMPLES:
+        return False
+    return all(
+        isinstance(example, dict) and example.get("passageId") in given and _filled(example.get("quote"), MAX_QUOTE)
+        for example in examples
+    )
+
+
+def _records_valid(job: StandInJob, result: dict[str, Any]) -> bool:
+    """A records step's report carries its records (Story 4.2) and its proposals (Story 4.4) and nothing else (an empty
+    `next` at most), and no other step's carries records or proposals."""
+    found = result.get("records")
+    if (job.input.get("input") == "passages") != (found is not None):
+        return False
+    if found is None and "proposals" in result:
+        return False
+    if found is None:
+        return True
+    if not set(result) <= RECORDS_REPORT_KEYS or result.get("next"):
+        return False
+    types = job.input.get("recordTypes") or []
+    given = _given_passages(job)
+    return (
+        _proposals_valid(result.get("proposals", []), given)
+        and isinstance(found, list)
+        and len(found) <= MAX_RECORDS
+        and all(_record_valid(i, types, given) for i in found)
+    )
+
+
+def _proposals_valid(proposals: object, given: set[str]) -> bool:
+    """A records report's proposals (Story 4.4): at most `MAX_PROPOSALS`, each as `_proposal_valid` says."""
+    return (
+        isinstance(proposals, list)
+        and len(proposals) <= MAX_PROPOSALS
+        and all(_proposal_valid(item, given) for item in proposals)
+    )
+
+
 def ingestion_result_valid(job: StandInJob, result: object) -> bool:
     """The backend's rules for a done `ingestion` step (`IngestionSteps.Report.of` and its range checks): a pipeline
     version; the page total (the report's, or the chain's from the claim input, the same when both are given); an
@@ -607,9 +792,87 @@ def ingestion_result_valid(job: StandInJob, result: object) -> bool:
         total is not None
         and _files_valid(job, result)
         and _pages_valid(result, total)
-        and _next_valid(job, result.get("next"), total)
+        and _next_valid(job, result.get("next"), total, carries=result.get("passages") is not None)
         and _passages_valid(result, total)
         and _page_views_valid(result)
+        and _records_valid(job, result)
+    )
+
+
+def draft_result_valid(result: object) -> bool:
+    """The backend's rules for a done `content.draft` (Story 5.3 part B, `DraftJobs.completed`): no result or no
+    proposal (a stopped draft, or part A's worker), or a result that is no object; else a proposal object whose name,
+    trimmed, is a string of 1 to 120 code points, and whose `recordType` is a string or null (a key the system lacks
+    is stored as null)."""
+    if not isinstance(result, dict) or "proposal" not in result:
+        # The backend reads a result that is no object (or has no proposal) as no proposal.
+        return True
+    proposal = result["proposal"]
+    if not isinstance(proposal, dict):
+        return False
+    name, record_type = proposal.get("name"), proposal.get("recordType")
+    return (
+        isinstance(name, str)
+        and 1 <= len(name.strip()) <= 120
+        and (record_type is None or isinstance(record_type, str))
+    )
+
+
+def conflict_result_valid(state: StandIn, job: StandInJob, result: object) -> bool:
+    """The backend's rules for a done `rule.check` (Story 7.5 part A, `RuleCheckJobs.completed`): `conflicts`, at most
+    20 objects of a distinct `recordId` and a `disagreement` of 1 to 300 code points once trimmed, on one line; and
+    every id a rule record the job's scope holds (a forged one refuses the whole result)."""
+    conflicts = result.get("conflicts") if isinstance(result, dict) else None
+    if not isinstance(conflicts, list) or len(conflicts) > 20:
+        return False
+    seen: set[str] = set()
+    for conflict in conflicts:
+        record_id = conflict.get("recordId") if isinstance(conflict, dict) else None
+        sentence = conflict.get("disagreement") if isinstance(conflict, dict) else None
+        if not isinstance(record_id, str) or record_id in seen or not isinstance(sentence, str):
+            return False
+        text = sentence.strip()
+        if not 1 <= len(text) <= 300 or any(mark in text for mark in "\n\r\u0085\u2028\u2029"):
+            return False
+        record = state.records.get(record_id)
+        if record is None or record.type != "rule" or _tier_of(job, record.source) is None:
+            return False
+        seen.add(record_id)
+    return True
+
+
+def _one_line(text: object, longest: int) -> bool:
+    """A string of 1 to `longest` code points once trimmed, on one line (the backend's check of a one-line text)."""
+    if not isinstance(text, str):
+        return False
+    trimmed = text.strip()
+    return 1 <= len(trimmed) <= longest and not any(mark in trimmed for mark in "\n\r\u0085\u2028\u2029")
+
+
+def balance_result_valid(state: StandIn, job: StandInJob, result: object) -> bool:
+    """The backend's rules for a done `balance.check` (Story 7.6 part A, `BalanceCheckJobs.completed`): `level` null
+    or one line of 1 to 120 code points; `comparableIds` at most 24 distinct ids, each a record of the job's
+    `recordType` that the job's scope holds (a forged one refuses the whole result); `values` at most 12 objects of a
+    one-line `name` (1 to 120), a `verdict` within, above or below, and a one-line `explanation` (1 to 300)."""
+    if not isinstance(result, dict):
+        return False
+    level, ids, values = result.get("level"), result.get("comparableIds"), result.get("values")
+    if "level" not in result or (level is not None and not _one_line(level, 120)):
+        return False
+    if not isinstance(ids, list) or len(ids) > 24 or len(set(map(str, ids))) != len(ids):
+        return False
+    for record_id in ids:
+        record = state.records.get(record_id) if isinstance(record_id, str) else None
+        if record is None or record.type != job.input.get("recordType") or _tier_of(job, record.source) is None:
+            return False
+    if not isinstance(values, list) or len(values) > 12:
+        return False
+    return all(
+        isinstance(value, dict)
+        and _one_line(value.get("name"), 120)
+        and value.get("verdict") in ("within", "above", "below")
+        and _one_line(value.get("explanation"), 300)
+        for value in values
     )
 
 
@@ -622,14 +885,60 @@ def index_result_valid(result: object) -> bool:
     )
 
 
+def count_result_valid(job: StandInJob, result: object) -> bool:
+    """The backend's rules for a done `index.count` (Story 10.6 part A, `IndexCount.counts`): `counts`, one object per
+    listed source, each a source of the input once, with whole `passages` and `records` of at least 0."""
+    counts = result.get("counts") if isinstance(result, dict) else None
+    listed = {str(source).lower() for source in job.input.get("sources") or []}
+    if not isinstance(counts, list) or not listed or len(counts) != len(listed):
+        return False
+    seen: set[str] = set()
+    for entry in counts:
+        if not isinstance(entry, dict):
+            return False
+        source = entry.get("source")
+        if not isinstance(source, str) or source.lower() not in listed or source.lower() in seen:
+            return False
+        seen.add(source.lower())
+        if not all(type(entry.get(key)) is int and entry[key] >= 0 for key in ("passages", "records")):
+            return False
+    return True
+
+
+def _usage_valid(usage: object) -> bool:
+    keys = ("input", "cacheRead", "cacheWrite", "output", "reasoning")
+    return (
+        isinstance(usage, list)
+        and len(usage) <= 16
+        and all(
+            isinstance(item, dict)
+            and isinstance(item.get("callId"), str)
+            and all(type(item.get(k)) is int and item[k] >= 0 for k in keys)
+            and type(item.get("estimated", False)) is bool
+            for item in usage
+        )
+    )
+
+
 def _outcome(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
     outcome = json.loads(body)
     done = outcome["outcome"] == "done"
-    if done and job.kind == "ingestion" and not ingestion_result_valid(job, outcome.get("result")):
-        return problem(400, "job.result_invalid")
-    if done and job.kind == "index.change" and not index_result_valid(outcome.get("result")):
+    if not _usage_valid(outcome.get("usage") or []):
+        return problem(400, "request.invalid")
+    result = outcome.get("result")
+    checks: dict[str, Callable[[], bool]] = {
+        "ingestion": lambda: ingestion_result_valid(job, result),
+        "index.change": lambda: index_result_valid(result),
+        "index.count": lambda: count_result_valid(job, result),
+        "content.draft": lambda: draft_result_valid(result),
+        "rule.check": lambda: conflict_result_valid(state, job, result),
+        "balance.check": lambda: balance_result_valid(state, job, result),
+    }
+    if done and job.kind in checks and not checks[job.kind]():
         return problem(400, "job.result_invalid")
     job.outcomes.append(outcome)
+    for item in outcome.get("usage") or []:
+        state.usage.setdefault(item["callId"], item)
     if outcome["outcome"] == "failed":
         delivered = any(batch["events"] for batch in state.batches.get(job.job_id, []))
         last = outcome.get("retry") is False or job.attempt >= state.max_attempts or delivered
@@ -667,13 +976,16 @@ def _route(state: StandIn, method: str, path: str, headers: dict[str, str], body
         return _recipe(state, body)
     if method != "POST":
         return problem(404, "request.not_found")
+    if path.endswith("/terms") and state.terms_delay > 0:
+        # Outside the lock, so the answer's other calls go on meanwhile.
+        time.sleep(state.terms_delay)
     with state.lock:
         return _jobs(state, path, headers, body)
 
 
-@pytest.fixture
-def stand_in() -> Iterator[StandIn]:
-    state = StandIn()
+def serving(state: StandIn, tls: ssl.SSLContext | None = None) -> Iterator[StandIn]:
+    """Serves the stand-in on a free local port until the caller is done: over plain HTTP, or over TLS with the given
+    server context (L9 part A: the worker's verified calls to an https backend)."""
 
     class Handler(BaseHTTPRequestHandler):
         def _answer(self, method: str) -> None:
@@ -715,7 +1027,9 @@ def stand_in() -> Iterator[StandIn]:
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    state.url = f"http://127.0.0.1:{server.server_address[1]}"
+    if tls is not None:
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+    state.url = f"{'https' if tls is not None else 'http'}://127.0.0.1:{server.server_address[1]}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -723,6 +1037,11 @@ def stand_in() -> Iterator[StandIn]:
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture
+def stand_in() -> Iterator[StandIn]:
+    yield from serving(StandIn())
 
 
 @pytest.fixture(autouse=True)

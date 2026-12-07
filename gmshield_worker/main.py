@@ -48,7 +48,13 @@ from types import FrameType
 from typing import Any, Protocol
 
 from gmshield_worker import health
-from gmshield_worker.backend.client import RecipeAnswer, VersionAnswer, fetch_contract_version, state_index_recipe
+from gmshield_worker.backend.client import (
+    RecipeAnswer,
+    VersionAnswer,
+    backend_httpx_args,
+    fetch_contract_version,
+    state_index_recipe,
+)
 from gmshield_worker.backend.contract import (
     INDEX_RECIPE_CONTRACT_VERSION,
     MINIMUM_BACKEND_CONTRACT_VERSION,
@@ -59,7 +65,15 @@ from gmshield_worker.ingestion.sandbox import SandboxUnavailable, make_non_dumpa
 from gmshield_worker.lanes import build_lanes
 from gmshield_worker.log import log_event, new_trace_id
 from gmshield_worker.retrieval.recipe import INDEX_RECIPE
-from gmshield_worker.settings import WORK_DIR, Settings, SettingsRefused, check_settings, check_tracing
+from gmshield_worker.settings import (
+    SECRETS_DIR,
+    WORK_DIR,
+    Settings,
+    SettingsRefused,
+    check_settings,
+    check_tracing,
+    with_secret_files,
+)
 from gmshield_worker.workdir import WorkDirSweep, WorkDirUnusable, empty_work_dir
 
 UNIT = "worker.supervisor"
@@ -256,8 +270,10 @@ def run(
     lanes_factory: LanesFactory = build_lanes,
     sweep_factory: SweepFactory = WorkDirSweep,
     non_dumpable: Callable[[], None] = make_non_dumpable,
+    secrets_dir: str | Path = SECRETS_DIR,
 ) -> int:
-    """Runs the worker until `stop` is set. Returns the exit status."""
+    """Runs the worker until `stop` is set. Returns the exit status. The secrets may also come as files in
+    `secrets_dir` (F17 part A); they are read into the settings only, never into `os.environ`."""
     trace_id = new_trace_id()
     try:
         non_dumpable()
@@ -267,7 +283,7 @@ def run(
     health.mark_unhealthy(health_file)
     try:
         check_tracing(environment)
-        settings = check_settings(environment)
+        settings = check_settings(with_secret_files(environment, secrets_dir))
     except SettingsRefused as refused:
         log_event("ERROR", UNIT, "startup.refused", trace_id, reason=refused.reason, settings=refused.settings)
         return REFUSED_EXIT_STATUS
@@ -283,6 +299,7 @@ def run(
         minimumContractVersion=MINIMUM_BACKEND_CONTRACT_VERSION,
         interactiveCapacity=settings.interactive_capacity,
         redisTls=settings.redis.tls,
+        backendTls=settings.backend_ca_file is not None,
     )
     try:
         empty_work_dir(settings.work_dir, trace_id)
@@ -293,14 +310,18 @@ def run(
     sweep = sweep_factory(settings.work_dir, trace_id)
     sweep.start()
     lanes = lanes_factory(settings, trace_id)
+    # For an https backend: the private authority's certificate, read once for the two calls of the supervisor.
+    backend_tls = backend_httpx_args(settings)
     try:
         Supervisor(
             backend_url=settings.backend_url,
             trace_id=trace_id,
             stop=stop,
             health_file=health_file,
-            fetch=fetch or partial(fetch_contract_version, credential=settings.worker_credential),
-            state_recipe=state_recipe or partial(state_index_recipe, credential=settings.worker_credential),
+            fetch=fetch
+            or partial(fetch_contract_version, credential=settings.worker_credential, httpx_args=backend_tls),
+            state_recipe=state_recipe
+            or partial(state_index_recipe, credential=settings.worker_credential, httpx_args=backend_tls),
             rng=rng,
             backoff_initial=backoff_initial,
             recheck_seconds=recheck_seconds,

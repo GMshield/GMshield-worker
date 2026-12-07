@@ -142,7 +142,7 @@ def test_old_backend(stand_in: StandIn, tmp_path: Path, capsys: pytest.CaptureFi
     incompatible = [line for line in lines if line["event"] == "backend.incompatible"]
     assert len(incompatible) == 1
     assert incompatible[0]["backendContractVersion"] == "0.9.0"
-    assert incompatible[0]["minimumContractVersion"] == "1.16.0"
+    assert incompatible[0]["minimumContractVersion"] == "1.20.0"
     assert not any(line["event"] == "worker.ready" for line in lines)
 
 
@@ -151,7 +151,7 @@ def test_an_old_backend_that_is_upgraded_becomes_healthy(stand_in: StandIn, tmp_
     health_file = tmp_path / "healthy"
     with running(mode_env(stand_in, tmp_path), health_file):
         wait_for(lambda: len(stand_in.requests) >= 2)
-        stand_in.version = "1.16.0"
+        stand_in.version = "1.20.0"
         wait_for(lambda: health.is_healthy(health_file))
         stand_in.version = "0.9.0"
         wait_for(lambda: not health_file.exists())
@@ -432,7 +432,7 @@ def test_the_lanes_start_after_the_first_compatible_answer_and_stop_at_the_end(
     with running(mode_env(stand_in, tmp_path), health_file, lanes=lanes):
         wait_for(lambda: len(stand_in.requests) >= 3)
         assert lanes.events == []  # an older backend: nothing is claimed from it
-        stand_in.version = "1.16.0"
+        stand_in.version = "1.20.0"
         wait_for(lambda: health.is_healthy(health_file))
         wait_for(lambda: len(stand_in.requests) >= 6)  # re-checked, never started twice
         assert lanes.events == ["start"]
@@ -473,7 +473,7 @@ def recipe_requests(stand_in: StandIn) -> list[dict[str, str]]:
 def test_the_recipe_is_stated_at_every_compatible_check_of_a_backend_at_1_14_0_with_no_job_claimed(
     stand_in: StandIn, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    stand_in.version = "1.16.0"
+    stand_in.version = "1.20.0"
     stand_in.credential = "gmshield-test-mode-worker-credential-not-a-secret"
     lanes = FakeLanes()
     health_file = tmp_path / "healthy"
@@ -501,11 +501,11 @@ def test_the_recipe_is_stated_at_every_compatible_check_of_a_backend_at_1_14_0_w
     assert not any(line["event"] == "index.recipe_unstated" for line in lines)
 
 
-@pytest.mark.parametrize("version", ["1.12.0", "1.14.0", "1.15.0", "1.15.9"])
-def test_a_backend_before_1_16_0_is_incompatible_and_never_told_the_recipe(
+@pytest.mark.parametrize("version", ["1.12.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0", "1.19.0", "1.19.9"])
+def test_a_backend_before_1_20_0_is_incompatible_and_never_told_the_recipe(
     stand_in: StandIn, tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str
 ) -> None:
-    # Story 3.10: the minimum is 1.16.0 (`history`; 1.15.0 since Story 3.8), so an older
+    # Story 4.4 part A: the minimum is 1.20.0 (a records report's proposals; 1.19.0 since Story 4.3 part C), so an older
     # backend leaves the worker unhealthy, with no lane started and the recipe route never called.
     stand_in.version = version
     lanes = FakeLanes()
@@ -515,7 +515,7 @@ def test_a_backend_before_1_16_0_is_incompatible_and_never_told_the_recipe(
         assert not health.is_healthy(health_file)
         assert lanes.events == []  # nothing is claimed from it
     assert recipe_requests(stand_in) == []
-    assert contract.MINIMUM_BACKEND_CONTRACT_VERSION == "1.16.0"
+    assert contract.MINIMUM_BACKEND_CONTRACT_VERSION == "1.20.0"
     events = [line["event"] for line in log_lines(capsys.readouterr().out)]
     assert "backend.incompatible" in events
     assert "index.recipe_stated" not in events
@@ -524,7 +524,7 @@ def test_a_backend_before_1_16_0_is_incompatible_and_never_told_the_recipe(
 def test_a_failed_statement_is_logged_changes_neither_health_nor_lanes_and_is_stated_again_at_the_next_check(
     stand_in: StandIn, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    stand_in.version = "1.16.0"
+    stand_in.version = "1.20.0"
     stand_in.recipe_status = 503
     lanes = FakeLanes()
     health_file = tmp_path / "healthy"
@@ -546,7 +546,7 @@ def test_a_failed_statement_is_logged_changes_neither_health_nor_lanes_and_is_st
 def test_a_statement_that_raises_is_logged_by_error_type_only(
     stand_in: StandIn, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    stand_in.version = "1.16.0"
+    stand_in.version = "1.20.0"
     calls = 0
 
     def unreachable(_url: str, _trace_id: str) -> RecipeAnswer:
@@ -611,3 +611,80 @@ def test_a_worker_that_cannot_become_non_dumpable_refuses_to_start(
     )
     assert status == 78
     assert log_lines(capsys.readouterr().err)[-1]["reason"] == "process.dumpable"
+
+
+# ---- F17 part A: the secrets as files
+
+
+def test_the_secrets_as_files_start_the_worker_and_its_credential_reaches_the_backend(
+    stand_in: StandIn, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    credential = "f17" * 20 + "beef"
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "GMSHIELD_WORKER_CREDENTIAL").write_text(credential + "\n", encoding="utf-8")
+    (secrets / "GMSHIELD_REDIS_PASSWORD").write_text("redis-password-from-a-file\r\n", encoding="utf-8")
+    (secrets / "GMSHIELD_QDRANT_API_KEY").write_text("qdrant-key-from-a-file", encoding="utf-8")
+    (secrets / "GMSHIELD_AZURE_OPENAI_API_KEY").write_text("azure-key-from-a-file\n", encoding="utf-8")
+    environment = {
+        "GMSHIELD_BACKEND_URL": stand_in.url,
+        "GMSHIELD_WORK_DIR": str(tmp_path / "work"),
+        "GMSHIELD_REDIS_HOST": "redis",
+        "GMSHIELD_REDIS_USERNAME": "worker",
+        "GMSHIELD_OLLAMA_URL": "http://ollama:11434",
+        "GMSHIELD_QDRANT_URL": "http://qdrant:6333",
+        "GMSHIELD_AZURE_OPENAI_BASE_URL": "https://resource.openai.azure.com/openai/v1/",
+    }
+    stand_in.credential = credential
+
+    health_file = tmp_path / "healthy"
+    with running(environment, health_file, secrets_dir=secrets) as result:
+        wait_for(lambda: health.is_healthy(health_file))
+    assert result["status"] == 0
+    assert stand_in.requests
+    assert all(request["authorization"] == f"Bearer {credential}" for request in stand_in.requests)
+    output = capsys.readouterr()
+    checked = next(line for line in log_lines(output.out) if line["event"] == "startup.checked")
+    assert (checked["testMode"], checked["providers"]) == (False, ["azure-openai"])
+    for value in (credential, "from-a-file"):
+        assert value not in output.out + output.err
+    assert "GMSHIELD_WORKER_CREDENTIAL" not in os.environ
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (
+            {"GMSHIELD_QDRANT_API_KEY": "from-the-environment"},
+            {"GMSHIELD_QDRANT_API_KEY": "from-a-file"},
+            "setting.environment_and_file",
+            ["GMSHIELD_QDRANT_API_KEY"],
+        ),
+        ({}, {"GMSHIELD_REDIS_PASSWORD": "a" * (64 * 1024 + 1)}, "setting.file_unusable", ["GMSHIELD_REDIS_PASSWORD"]),
+        (
+            {"GMSHIELD_MODE": "test"},
+            {"GMSHIELD_OPENAI_API_KEY": "from-a-file"},
+            "mode.test_with_production_secret",
+            ["GMSHIELD_MODE", "GMSHIELD_OPENAI_API_KEY"],
+        ),
+    ],
+)
+def test_a_secret_file_that_cannot_be_taken_refuses_the_start_by_name(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: tuple[dict[str, str], dict[str, str], str, list[str]],
+) -> None:
+    environment, files, reason, settings = case
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    for name, content in files.items():
+        (secrets / name).write_text(content, encoding="utf-8")
+    status = main.run(
+        environment, threading.Event(), health_file=tmp_path / "healthy", lanes_factory=no_lanes, secrets_dir=secrets
+    )
+    assert status == 78
+    captured = capsys.readouterr()
+    refused = log_lines(captured.err)[-1]
+    assert (refused["event"], refused["reason"], refused["settings"]) == ("startup.refused", reason, settings)
+    assert "from-a-file" not in captured.out + captured.err
+    assert "aaaa" not in captured.out + captured.err

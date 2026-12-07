@@ -6,6 +6,7 @@ the Qdrant client proves the owner and source filters are on every query. No mod
 from __future__ import annotations
 
 import base64
+import dataclasses
 import itertools
 import json
 import math
@@ -23,14 +24,24 @@ import httpx
 import pytest
 from qdrant_client import QdrantClient, models
 
-from gmshield_worker.backend.client import ClaimedJob, JobsApi, Outcome, PassagesAnswer, ReadPassage
+from gmshield_worker.backend.client import (
+    ClaimedJob,
+    JobsApi,
+    Outcome,
+    PassagesAnswer,
+    ReadPassage,
+    ReadRecord,
+    RecordField,
+    RecordsAnswer,
+    TermsAnswer,
+)
 from gmshield_worker.lanes import question
 from gmshield_worker.lanes import search as lane_search
 from gmshield_worker.log import TraceLog, new_trace_id
 from gmshield_worker.retrieval import embedding, keywords, search, store
 from gmshield_worker.settings import IndexSettings
 from tests import retrieval_fixtures
-from tests.conftest import StandIn, StandInPassage, log_lines
+from tests.conftest import StandIn, StandInPassage, StandInRecord, log_lines
 
 CREDENTIAL = "w" * 64
 KEY = bytes(range(32))
@@ -178,6 +189,7 @@ def assert_filtered(query: dict[str, Any], sources: list[str]) -> None:
         must=[
             models.FieldCondition(key="owner", match=models.MatchValue(value=OWNER)),
             models.FieldCondition(key="source", match=models.MatchAny(any=sources)),
+            models.IsEmptyCondition(is_empty=models.PayloadField(key="record_type")),
         ]
     )
     assert query["query_filter"] == expected
@@ -908,6 +920,20 @@ def test_an_unrecorded_question_fails_the_test(stand_in: StandIn, indexed: Libra
         {"history": [{"question": 1, "answer": "y"}]},
         {"history": [{"question": "x", "answer": None}]},
         {"history": ["x"]},
+        # Story 7.1: party, when present, holds a size and a level, each a whole number of 1 or more, at least one,
+        # nothing else.
+        {"party": None},
+        {"party": {}},
+        {"party": [4, 5]},
+        {"party": {"size": 0}},
+        {"party": {"size": 2.5}},
+        {"party": {"size": "4"}},
+        {"party": {"size": True}},
+        {"party": {"level": 0}},
+        {"party": {"level": -3}},
+        {"party": {"level": 2.5}},
+        {"party": {"size": None, "level": 5}},
+        {"party": {"size": 4, "players": ["Ana"]}},
     ],
 )
 def test_an_input_that_is_not_the_backends_fails_without_a_retry(
@@ -940,6 +966,20 @@ def test_history_is_read_oldest_first_absent_is_none_and_a_search_input_carries_
     assert search.question_input(query, field="query").history == ()
     with pytest.raises(search.InputInvalid):
         search.question_input({**query, "history": []}, field="query")
+
+
+def test_the_party_is_read_absent_is_none_and_a_search_input_carries_none() -> None:
+    raw = question_input("Vorpal Sword", [tier("system", [SRD])])
+    assert search.question_input(raw).party is None
+    assert search.question_input({**raw, "party": {"size": 4, "level": 5}}).party == search.Party(size=4, level=5)
+    assert search.question_input({**raw, "party": {"level": 40}}).party == search.Party(level=40)
+    assert search.question_input({**raw, "party": {"size": 20, "level": 999}}).party == search.Party(20, 999)
+    # No upper bound here: the backend owns the limits, so a raised one never fails a question.
+    assert search.question_input({**raw, "party": {"size": 21, "level": 1000}}).party == search.Party(21, 1000)
+    assert search.question_input({**raw, "party": {"size": 1}}).party == search.Party(size=1)
+    query = {**raw, "query": raw.pop("question")}
+    with pytest.raises(search.InputInvalid):
+        search.question_input({**query, "party": {"size": 4}}, field="query")
 
 
 def test_model_knowledge_is_read_from_the_input_and_absent_is_off() -> None:
@@ -1228,6 +1268,7 @@ def test_only_the_scopes_passages_are_returned_and_every_query_is_filtered_on_th
     queries = indexed.spy.queries[before:]
     assert len(queries) == 2
     for query, sources in zip(queries, ([PT], [SRD]), strict=True):
+        # Story 4.3 part B: the library search answers records too, so it has no condition on record_type.
         expected = models.Filter(
             must=[
                 models.FieldCondition(key="owner", match=models.MatchValue(value=OWNER)),
@@ -1401,3 +1442,1059 @@ def test_the_candidates_text_is_read_in_calls_of_at_most_100_ids_in_order() -> N
 
     assert [len(call) for call in reader.calls] == [100, 50]
     assert [item.passage_id for item in found] == [item for item, _ in candidates]
+
+
+# --- records in the library search (Story 4.3 part B)
+
+
+@dataclass
+class RecordLibrary:
+    """Every fixture passage indexed as in `library()`, plus record points of the SRD source: an item record with the
+    vectors of each of Frost Brand, Flame Tongue and Vorpal Sword, and a spell record with Fireball's. A record point's
+    payload names its core type and nothing else of it."""
+
+    spy: Spy
+    items: dict[str, str]
+    spells: dict[str, str]
+
+    @property
+    def records(self) -> set[str]:
+        return set(self.items.values()) | set(self.spells.values())
+
+
+@pytest.fixture(scope="module")
+def with_records() -> RecordLibrary:
+    lib = library()
+    passages = store.PassageStore(lib.spy.client)
+    wanted = {
+        "srd-frost-brand": "item",
+        "srd-flame-tongue": "item",
+        "srd-vorpal-sword": "item",
+        "srd-fireball": "spell",
+    }
+    fixtures = [BY_KEY[key] for key in wanted]
+    vectors = retrieval_fixtures.RecordedOllama().embedder().embed([(item.title, item.text) for item in fixtures])
+    items: dict[str, str] = {}
+    spells: dict[str, str] = {}
+    points: list[store.Point] = []
+    for item, vector in zip(fixtures, vectors, strict=True):
+        record_id = str(uuid.uuid4())
+        record_type = wanted[item.key]
+        (items if record_type == "item" else spells)[item.key] = record_id
+        sparse = keywords.keyword_vector(item.text, KEY)
+        points.append(
+            store.Point(record_id, vector.vector, sparse, OWNER, SRD, "rulebook", item.page, None, record_type)
+        )
+    passages.upsert(points)
+    return RecordLibrary(lib.spy, items, spells)
+
+
+def records_search(
+    stand_in: StandIn, lib: RecordLibrary, text: str, tiers: list[dict[str, Any]], record_type: str | None = None
+) -> Run:
+    job_input = search_input(text, tiers)
+    if record_type is not None:
+        job_input["recordType"] = record_type
+    return library_search(stand_in, Library(lib.spy), text, tiers, job_input)
+
+
+def test_a_library_search_returns_records_mixed_with_passages_and_reads_no_records_text(
+    stand_in: StandIn, with_records: RecordLibrary
+) -> None:
+    serve_fixtures(stand_in)
+    searched = SEARCHES["s-fire-damage"]
+    holding = {BY_KEY[key].passage_id for key in searched.expected}
+    before = len(with_records.spy.queries)
+
+    ids = records_search(stand_in, with_records, searched.query, [tier("system", [SRD])]).ids
+
+    # Records come back by their fused rank, next to the passages: those about fire are among the results.
+    found = with_records.records.intersection(ids)
+    assert {with_records.items["srd-frost-brand"], with_records.spells["srd-fireball"]} <= found
+    # The passages holding the query still come first, in their ranked order; the records follow by rank.
+    assert set(ids[:3]) == holding
+    # Only passages' text is read: a record has no text to read, and its id never goes to the passages route.
+    fetched = [item for call in passages_requests(stand_in) for item in call]
+    assert with_records.records.isdisjoint(fetched)
+    assert set(ids) - found <= set(fetched)
+    # The query reads back each point's record type only, with no condition on it.
+    query = with_records.spy.queries[before]
+    assert query["with_payload"] == models.PayloadSelectorInclude(include=["record_type"])
+    assert query["query_filter"] == models.Filter(
+        must=[
+            models.FieldCondition(key="owner", match=models.MatchValue(value=OWNER)),
+            models.FieldCondition(key="source", match=models.MatchAny(any=[SRD])),
+        ]
+    )
+
+
+def test_a_record_type_filter_leaves_only_records_of_that_type_and_reads_no_pending_passage(
+    stand_in: StandIn, with_records: RecordLibrary
+) -> None:
+    serve_fixtures(stand_in)
+    pending = [str(uuid.uuid4())]
+    stand_in.passages[pending[0]] = StandInPassage(NEW, "Fire damage everywhere.", ["N"], 1)
+    before = len(with_records.spy.queries)
+
+    spells = records_search(
+        stand_in, with_records, SEARCHES["s-fire-damage"].query, [tier("system", [SRD, NEW], pending)], "spell"
+    )
+    items = records_search(stand_in, with_records, SEARCHES["s-fire-damage"].query, [tier("system", [SRD])], "item")
+
+    assert spells.ids == [with_records.spells["srd-fireball"]]
+    assert set(items.ids) == set(with_records.items.values())
+    # No passage at all: neither a pending one (none is read) nor an indexed one.
+    assert passages_requests(stand_in) == []
+    query = with_records.spy.queries[before]
+    expected = models.Filter(
+        must=[
+            models.FieldCondition(key="owner", match=models.MatchValue(value=OWNER)),
+            models.FieldCondition(key="source", match=models.MatchAny(any=[SRD, NEW])),
+            models.FieldCondition(key="record_type", match=models.MatchValue(value="spell")),
+        ]
+    )
+    assert query["query_filter"] == expected
+    assert all(prefetch.filter == expected for prefetch in query["prefetch"])
+
+
+# --- Story 4.4 part B: the scope's record type keys
+
+
+@dataclass
+class TalentLibrary:
+    """Every fixture passage indexed as in `library()`, plus two record points of the SRD source: a `talento` record
+    (a type the GM approved) with Flame Tongue's vectors and a `spell` record with Fireball's."""
+
+    spy: Spy
+    talent: str
+    spell: str
+
+
+@pytest.fixture(scope="module")
+def with_talent() -> TalentLibrary:
+    lib = library()
+    found: dict[str, str] = {}
+    points: list[store.Point] = []
+    wanted = {"srd-flame-tongue": "talento", "srd-fireball": "spell"}
+    fixtures = [BY_KEY[key] for key in wanted]
+    vectors = retrieval_fixtures.RecordedOllama().embedder().embed([(item.title, item.text) for item in fixtures])
+    for item, vector in zip(fixtures, vectors, strict=True):
+        record_id = str(uuid.uuid4())
+        found[wanted[item.key]] = record_id
+        sparse = keywords.keyword_vector(item.text, KEY)
+        points.append(
+            store.Point(record_id, vector.vector, sparse, OWNER, SRD, "rulebook", item.page, None, wanted[item.key])
+        )
+    store.PassageStore(lib.spy.client).upsert(points)
+    return TalentLibrary(lib.spy, found["talento"], found["spell"])
+
+
+CORE_KEYS = ["character_sheet", "creature", "dungeon", "encounter", "item", "note", "rule", "spell"]
+
+
+def with_keys(job_input: dict[str, Any], keys: list[str]) -> dict[str, Any]:
+    return {**job_input, "recordTypes": keys}
+
+
+def test_a_library_search_finds_only_records_of_the_scopes_keys(stand_in: StandIn, with_talent: TalentLibrary) -> None:
+    serve_fixtures(stand_in)
+    text = SEARCHES["s-fire-damage"].query
+    tiers = [tier("system", [SRD])]
+    lib = Library(with_talent.spy)
+
+    # Matrix row "Two systems": the campaign's system never approved `talento`, so its record is never found.
+    before = len(with_talent.spy.queries)
+    without = library_search(stand_in, lib, text, tiers, with_keys(search_input(text, tiers), CORE_KEYS)).ids
+    assert with_talent.talent not in without
+    assert with_talent.spell in without
+    query = with_talent.spy.queries[before]
+    allowed = models.FieldCondition(key="record_type", match=models.MatchAny(any=CORE_KEYS))
+    no_type = models.IsEmptyCondition(is_empty=models.PayloadField(key="record_type"))
+    assert query["query_filter"].must[-1] == models.Filter(should=[no_type, allowed])
+    # Its system approved it: the record comes back, and the search's filter by its key finds only it.
+    keys = sorted([*CORE_KEYS, "talento"])
+    found = library_search(stand_in, lib, text, tiers, with_keys(search_input(text, tiers), keys)).ids
+    assert with_talent.talent in found
+    filtered = with_keys({**search_input(text, tiers), "recordType": "talento"}, keys)
+    assert library_search(stand_in, lib, text, tiers, filtered).ids == [with_talent.talent]
+    # A filter by a key the scope does not have finds nothing, and asks for no passage.
+    outside = with_keys({**search_input(text, tiers), "recordType": "talento"}, CORE_KEYS)
+    assert library_search(stand_in, lib, text, tiers, outside).ids == []
+    # Without `recordTypes` (a backend before internal contract 1.21.0) nothing is limited.
+    assert with_talent.talent in library_search(stand_in, lib, text, tiers).ids
+
+
+def test_an_answers_records_search_keeps_to_the_scopes_keys(stand_in: StandIn, with_talent: TalentLibrary) -> None:
+    serve_fixtures(stand_in)
+    stand_in.records[with_talent.talent] = StandInRecord(SRD, "talento", "Língua Flamejante", [], 1, ["Talentos"])
+    stand_in.records[with_talent.spell] = StandInRecord(SRD, "spell", "Fireball", [], 1, ["Magias"])
+    text = SEARCHES["s-fire-damage"].query
+    tiers = [tier("system", [SRD])]
+    api = JobsApi(stand_in.url, CREDENTIAL)
+
+    def sources(keys: list[str]) -> search.Sources:
+        job = claim(stand_in, with_keys(question_input(text, tiers), keys))
+        return search.find_sources(
+            job,
+            search.question_input(job.input),
+            embedder=retrieval_fixtures.RecordedOllama().embedder(),
+            stores=lambda: local(with_talent.spy),
+            reader=api,
+            log=TraceLog("test", job.trace_id),
+            record_reader=api,
+        )
+
+    before = len(with_talent.spy.queries)
+    core = [item.record_id for item in sources(CORE_KEYS).records]
+    assert with_talent.talent not in core
+    assert with_talent.spell in core
+    records_query = with_talent.spy.queries[before + 1]
+    assert records_query["query_filter"] == models.Filter(
+        must=[
+            models.FieldCondition(key="owner", match=models.MatchValue(value=OWNER)),
+            models.FieldCondition(key="source", match=models.MatchAny(any=[SRD])),
+            models.FieldCondition(key="record_type", match=models.MatchAny(any=CORE_KEYS)),
+        ]
+    )
+    # The passages search is untouched: passages only, as before.
+    assert_filtered(with_talent.spy.queries[before], [SRD])
+    approved = sources(sorted([*CORE_KEYS, "talento"])).records
+    assert with_talent.talent in [item.record_id for item in approved]
+    assert next(item.type for item in approved if item.record_id == with_talent.talent) == "talento"
+
+
+@pytest.mark.parametrize(
+    "keys",
+    ["spell", [""], ["Spell"], ["spell", "spell"], ["3d6"], [5], ["a" * 33], ["x"] * (search.MAX_RECORD_TYPES + 1)],
+)
+def test_record_type_keys_that_are_not_a_list_of_distinct_keys_are_invalid(keys: object) -> None:
+    for raw, field_name in (
+        (search_input("Vorpal Sword", [tier("system", [SRD])]), "query"),
+        (question_input("Vorpal Sword", [tier("system", [SRD])]), "question"),
+    ):
+        raw["recordTypes"] = keys
+        with pytest.raises(search.InputInvalid):
+            search.question_input(raw, field=field_name)
+        raw["recordTypes"] = ["spell", "talento"]
+        assert search.question_input(raw, field=field_name).record_types == ("spell", "talento")
+        raw["recordTypes"] = []
+        assert search.question_input(raw, field=field_name).record_types == ()
+        del raw["recordTypes"]
+        assert search.question_input(raw, field=field_name).record_types is None
+
+
+def test_no_key_at_all_leaves_passages_only_or_nothing() -> None:
+    no_type = models.IsEmptyCondition(is_empty=models.PayloadField(key="record_type"))
+    everything = store._sources_filter(OWNER, [SRD], store.limited(store.EVERYTHING, ()))
+    assert isinstance(everything.must, list)
+    assert everything.must[-1] == no_type
+    nothing = store._sources_filter(OWNER, [SRD], store.limited(store.RECORDS, ()))
+    assert isinstance(nothing.must, list)
+    assert nothing.must_not == [no_type]
+    assert no_type in nothing.must
+    assert store.limited(store.RECORDS, None) == store.RECORDS
+    # A type filter never falls back to passages: with no allowed key, or one that lacks its key, it matches nothing.
+    for keys in ((), ("spell",)):
+        typed = store._sources_filter(OWNER, [SRD], store.limited(store.records_of("talento"), keys))
+        assert isinstance(typed.must, list)
+        assert typed.must_not == [no_type]
+        assert no_type in typed.must
+    allowed = store._sources_filter(OWNER, [SRD], store.limited(store.records_of("talento"), ("talento",)))
+    assert allowed.must_not is None
+    assert isinstance(allowed.must, list)
+    assert allowed.must[-1] == models.FieldCondition(key="record_type", match=models.MatchValue(value="talento"))
+
+
+def serve_records(stand_in: StandIn, lib: RecordLibrary) -> None:
+    """The backend holds each record point of `lib` as a record of the SRD source, named after its fixture passage."""
+    for key, record_id in {**lib.items, **lib.spells}.items():
+        item = BY_KEY[key]
+        record_type = "item" if key in lib.items else "spell"
+        stand_in.records[record_id] = StandInRecord(
+            SRD, record_type, item.title, [("Fonte", "SRD")], item.page, list(item.section_path)
+        )
+
+
+def find_sources(stand_in: StandIn, lib: Library, text: str, tiers: list[dict[str, Any]]) -> search.Sources:
+    """`find_sources` with a record reader, as an answer calls it (Story 4.3 part C)."""
+    job = claim(stand_in, question_input(text, tiers))
+    api = JobsApi(stand_in.url, CREDENTIAL)
+    return search.find_sources(
+        job,
+        search.question_input(job.input),
+        embedder=retrieval_fixtures.RecordedOllama().embedder(),
+        stores=lambda: local(lib.spy),
+        reader=api,
+        log=TraceLog("test", job.trace_id),
+        record_reader=api,
+    )
+
+
+def records_requests(stand_in: StandIn) -> list[list[str]]:
+    return [json.loads(item["body"])["ids"] for item in stand_in.requests if item["path"].endswith("/records")]
+
+
+def test_an_answer_gets_records_only_through_the_records_search(
+    stand_in: StandIn, with_records: RecordLibrary, capsys: pytest.CaptureFixture[str]
+) -> None:
+    serve_fixtures(stand_in)
+    serve_records(stand_in, with_records)
+    text = SEARCHES["s-fire-damage"].query
+    tiers = [tier("campaign", [PT]), tier("system", [SRD])]
+    passages_only = find(stand_in, Library(with_records.spy), text, tiers)
+    before = len(with_records.spy.queries)
+
+    found = find_sources(stand_in, Library(with_records.spy), text, tiers)
+
+    # The passages are exactly what the passages search alone hands over: no record takes a passage's slot.
+    assert [item.passage_id for item in found.passages] == [item.passage_id for item in passages_only]
+    assert with_records.records.isdisjoint(item.passage_id for item in found.passages)
+    # The records come from their own search, at most 4 a tier, each read through the records route only.
+    records = [item.record_id for item in found.records]
+    assert with_records.spells["srd-fireball"] in records
+    assert set(records) <= with_records.records
+    assert 0 < len(records) <= search.RECORD_LIMIT
+    assert {item.tier for item in found.records} == {"system"}
+    fireball = next(item for item in found.records if item.record_id == with_records.spells["srd-fireball"])
+    assert (fireball.type, fireball.name, fireball.page) == (
+        "spell",
+        BY_KEY["srd-fireball"].title,
+        BY_KEY["srd-fireball"].page,
+    )
+    assert [(one.name, one.value) for one in fireball.fields] == [("Fonte", "SRD")]
+    assert BY_KEY["srd-fireball"].title not in repr(found)
+    assert records_requests(stand_in) == [records]
+    assert all(with_records.records.isdisjoint(call) for call in passages_requests(stand_in))
+    # Per tier, the passages query as before, then a records-only query of 4 points (any type, never a passage).
+    queries = with_records.spy.queries[before:]
+    assert len(queries) == 4
+    assert_filtered(queries[0], [PT])
+    assert_filtered(queries[2], [SRD])
+    for query, sources in ((queries[1], [PT]), (queries[3], [SRD])):
+        expected = models.Filter(
+            must=[
+                models.FieldCondition(key="owner", match=models.MatchValue(value=OWNER)),
+                models.FieldCondition(key="source", match=models.MatchAny(any=sources)),
+            ],
+            must_not=[models.IsEmptyCondition(is_empty=models.PayloadField(key="record_type"))],
+        )
+        assert query["query_filter"] == expected
+        assert all(prefetch.filter == expected for prefetch in query["prefetch"])
+        assert query["limit"] == search.RECORD_LIMIT
+        assert query["with_payload"] == models.PayloadSelectorInclude(include=["record_type"])
+    # The done line keeps the passages' ids and adds the records' ids, nothing of a record's name or field.
+    done = [line for line in log_lines(capsys.readouterr().out) if line["event"] == "retrieval.search_done"]
+    assert done[-1]["ids"] == [item.passage_id for item in found.passages]
+    assert done[-1]["records"] == records
+    assert done[0]["records"] == []
+
+
+def test_a_search_without_a_record_reader_never_queries_records(stand_in: StandIn, with_records: RecordLibrary) -> None:
+    serve_fixtures(stand_in)
+    before = len(with_records.spy.queries)
+
+    ids = ask(stand_in, Library(with_records.spy), SEARCHES["s-fire-damage"].query, [tier("system", [SRD])]).ids
+
+    assert ids
+    assert with_records.records.isdisjoint(ids)
+    queries = with_records.spy.queries[before:]
+    assert len(queries) == 1
+    assert queries[0]["with_payload"] is False
+    assert models.IsEmptyCondition(is_empty=models.PayloadField(key="record_type")) in queries[0]["query_filter"].must
+    assert records_requests(stand_in) == []
+
+
+def test_a_refused_records_read_fails_the_answer_with_its_code_and_one_down_is_retryable(
+    stand_in: StandIn, with_records: RecordLibrary
+) -> None:
+    serve_fixtures(stand_in)
+    serve_records(stand_in, with_records)
+    text = SEARCHES["s-fire-damage"].query
+
+    stand_in.records_status = 403
+    with pytest.raises(search.SearchFailed) as refused:
+        find_sources(stand_in, Library(with_records.spy), text, [tier("system", [SRD])])
+    stand_in.records_status, stand_in.records_code = 503, "server.unavailable"
+    with pytest.raises(search.SearchFailed) as down:
+        find_sources(stand_in, Library(with_records.spy), text, [tier("system", [SRD])])
+
+    assert (refused.value.code, refused.value.retry) == ("scope.passage_refused", False)
+    assert (down.value.code, down.value.retry) == (search.RECORDS_UNAVAILABLE, True)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        RecordsAnswer(200, []),
+        RecordsAnswer(200, [ReadRecord("r1", "campaign", "spell", 1, "Luz", [RecordField("Nível", "0")], [])]),
+        RecordsAnswer(403),
+    ],
+)
+def test_a_records_answer_out_of_order_of_another_tier_or_refused_without_a_code_fails(answer: RecordsAnswer) -> None:
+    class Reader:
+        def records(self, job: ClaimedJob, ids: list[str]) -> RecordsAnswer:
+            return answer
+
+    with pytest.raises(search.SearchFailed) as failed:
+        search.read_records(Reader(), fake_job(), ["r1"], {"r1": "system"})
+
+    expected = (search.RECORDS_REFUSED, False) if answer.status == 403 else (search.RECORDS_UNAVAILABLE, True)
+    assert (failed.value.code, failed.value.retry) == expected
+
+
+def test_the_records_are_counted_in_the_done_line_by_ids_only(
+    stand_in: StandIn, with_records: RecordLibrary, capsys: pytest.CaptureFixture[str]
+) -> None:
+    serve_fixtures(stand_in)
+
+    run = records_search(stand_in, with_records, SEARCHES["s-fire-damage"].query, [tier("system", [SRD])], "item")
+
+    done = [line for line in log_lines(capsys.readouterr().out) if line["event"] == "retrieval.library_search_done"]
+    assert done[0]["ids"] == run.ids
+    assert done[0]["records"] == len(run.ids) == 3
+    assert done[0]["exact"] == 0
+
+
+@pytest.mark.parametrize("record_type", ["3d6", "", 5, "Spell", "a" * 33, ["spell"], {"spell": True}])
+def test_a_record_type_that_is_not_a_key_or_one_in_a_question_input_is_invalid(record_type: object) -> None:
+    raw = search_input("Vorpal Sword", [tier("system", [SRD])])
+    raw["recordType"] = record_type
+    with pytest.raises(search.InputInvalid):
+        search.question_input(raw, field="query")
+    for in_question in ("spell", None):
+        asked = question_input("Vorpal Sword", [tier("system", [SRD])])
+        asked["recordType"] = in_question
+        with pytest.raises(search.InputInvalid):
+            search.question_input(asked)
+    raw["recordType"] = "character_sheet"
+    assert search.question_input(raw, field="query").record_type == "character_sheet"
+    # Story 4.4 part B: any record type key, an approved type's too.
+    raw["recordType"] = "talento"
+    assert search.question_input(raw, field="query").record_type == "talento"
+    assert search.question_input(search_input("Vorpal Sword", []), field="query").record_type is None
+
+
+def test_exact_first_moves_the_passages_holding_the_query_and_leaves_records_at_their_rank() -> None:
+    found = [read("a", "Nothing here."), read("c", "the Vorpal Sword cuts"), read("e", "vorpal   SWORD")]
+
+    # "r1" and "r2" are records: no text was read for them, so they keep their place among the rest.
+    ordered = lane_search.exact_first(found, "Vorpal Sword", ["r1", "a", "c", "r2", "e"])
+
+    assert ordered == ["c", "e", "r1", "a", "r2"]
+    assert lane_search.exact_first([], "Vorpal Sword", ["r1", "r2"]) == ["r1", "r2"]
+    assert lane_search.exact_first(found, "  ", ["r1", "a"]) == ["r1", "a"]
+
+
+# --- Story 4.6: questions understand the system's terms
+
+PAIRS = retrieval_fixtures.term_pairs()
+SRD_RECORD_TYPES = {
+    "srd-vorpal-sword": "item",
+    "srd-sword-of-sharpness": "item",
+    "srd-sword-of-wounding": "item",
+    "srd-sword-of-life-stealing": "item",
+    "srd-sun-blade": "item",
+    "srd-frost-brand": "item",
+    "srd-flame-tongue": "item",
+    "srd-dancing-sword": "item",
+    "srd-bag-of-holding": "item",
+    "srd-fireball": "spell",
+}
+
+
+@dataclass
+class SrdRecords:
+    """Every fixture passage indexed as in `library()`, plus one record point per SRD passage (15, many more than an
+    answer's records search finds): its passage's recorded vectors, a keyword vector of its name and text as the index
+    writes a record's, and its type (items and Fireball's spell, the rest rules)."""
+
+    spy: Spy
+    ids: dict[str, str]
+
+
+@pytest.fixture(scope="module")
+def srd_records() -> SrdRecords:
+    lib = library()
+    fixtures = [item for item in PASSAGES if item.srd]
+    vectors = retrieval_fixtures.RecordedOllama().embedder().embed([(item.title, item.text) for item in fixtures])
+    ids: dict[str, str] = {}
+    points: list[store.Point] = []
+    for item, vector in zip(fixtures, vectors, strict=True):
+        record_id = str(uuid.uuid4())
+        ids[item.key] = record_id
+        record_type = SRD_RECORD_TYPES.get(item.key, "rule")
+        sparse = keywords.keyword_vector(f"{item.title}\n{item.text}", KEY)
+        points.append(
+            store.Point(record_id, vector.vector, sparse, OWNER, SRD, "rulebook", item.page, None, record_type)
+        )
+    store.PassageStore(lib.spy.client).upsert(points)
+    return SrdRecords(lib.spy, ids)
+
+
+def serve_srd_records(stand_in: StandIn, lib: SrdRecords) -> None:
+    serve_fixtures(stand_in)
+    for key, record_id in lib.ids.items():
+        item = BY_KEY[key]
+        record_type = SRD_RECORD_TYPES.get(key, "rule")
+        stand_in.records[record_id] = StandInRecord(
+            SRD, record_type, item.title, [], item.page, list(item.section_path)
+        )
+
+
+def resolved_sources(
+    stand_in: StandIn, spy: Spy, text: str, tiers: list[dict[str, Any]], *, resolver: bool = True, budget: float = 5.0
+) -> search.Sources:
+    """`find_sources` as an answer calls it from Story 4.6: with a record reader and (unless `resolver` is false) the
+    backend's terms route as its resolver."""
+    job = answer_claim(stand_in, with_keys(question_input(text, tiers), CORE_KEYS))
+    api = JobsApi(stand_in.url, CREDENTIAL)
+    return search.find_sources(
+        job,
+        search.question_input(job.input),
+        embedder=retrieval_fixtures.RecordedOllama().embedder(),
+        stores=lambda: local(spy),
+        reader=api,
+        log=TraceLog("test", job.trace_id),
+        record_reader=api,
+        resolver=api if resolver else None,
+        terms_budget=budget,
+    )
+
+
+def answer_claim(stand_in: StandIn, job_input: dict[str, Any]) -> ClaimedJob:
+    """The claim of an answer job (`question.answer`, the only kind the terms route answers) with this input."""
+    job_id = stand_in.offer("question.answer", job_input, new_trace_id())
+    answer = JobsApi(stand_in.url, CREDENTIAL).claim(UUID(job_id), new_trace_id())
+    assert answer.job is not None
+    return answer.job
+
+
+def terms_requests(stand_in: StandIn) -> list[dict[str, str]]:
+    return [item for item in stand_in.requests if item["path"].endswith("/terms")]
+
+
+@pytest.mark.parametrize("pair", PAIRS, ids=[pair.key for pair in PAIRS])
+def test_a_portuguese_term_finds_its_english_record_among_the_answers_records(
+    stand_in: StandIn, srd_records: SrdRecords, pair: retrieval_fixtures.FixtureTermPair
+) -> None:
+    serve_srd_records(stand_in, srd_records)
+    # The backend resolves the term by its name: its name and every alias (the GM merged the English name in), and the
+    # types the question names. "bola de fogo" names no record, so no record id comes back.
+    stand_in.terms = {"recordTypes": pair.record_types, "names": [pair.term, *pair.aliases], "records": []}
+
+    found = resolved_sources(stand_in, srd_records.spy, pair.question, [tier("system", [SRD])])
+
+    # Among the answer's records, and with the names in the keyword query it ranks first (the embedding alone already
+    # finds each, measured 2026-11-26, but put "Marca Congelante" and "Visão no Escuro" second).
+    records = [item.record_id for item in found.records]
+    assert srd_records.ids[pair.expected] in records
+    assert records[0] == srd_records.ids[pair.expected]
+    assert len(found.records) <= search.RECORD_LIMIT
+    assert len(terms_requests(stand_in)) == 1
+
+
+def test_the_fixed_pairs_cover_types_and_aliases_and_keep_the_existing_fixtures() -> None:
+    assert len(PAIRS) >= 5
+    assert {pair.expected for pair in PAIRS} <= {item.key for item in PASSAGES if item.srd}
+    assert any(pair.record_types for pair in PAIRS)
+    recorded = retrieval_fixtures.recorded()
+    assert all(embedding.query_input(pair.question) in recorded for pair in PAIRS)
+    assert list(recorded) == retrieval_fixtures.inputs()
+
+
+def test_resolved_names_join_the_keyword_query_types_get_one_more_records_query_and_records_come_first(
+    stand_in: StandIn, srd_records: SrdRecords, capsys: pytest.CaptureFixture[str]
+) -> None:
+    serve_srd_records(stand_in, srd_records)
+    pair = next(item for item in PAIRS if item.key == "t-bola-de-fogo")
+    sun_blade = srd_records.ids["srd-sun-blade"]
+    names = [pair.term, *pair.aliases]
+    stand_in.terms = {"recordTypes": ["spell", "talento"], "names": names, "records": [sun_blade.upper()]}
+    tiers = [tier("campaign", [PT]), tier("system", [SRD])]
+    before = len(srd_records.spy.queries)
+
+    found = resolved_sources(stand_in, srd_records.spy, pair.question, tiers)
+
+    queries = srd_records.spy.queries[before:]
+    # Per tier: the passages query, the records query, then one records query of the resolved types the scope has
+    # (`talento` is not one of its keys, so only `spell`).
+    assert len(queries) == 6
+    for typed, sources in ((queries[2], [PT]), (queries[5], [SRD])):
+        assert typed["query_filter"] == models.Filter(
+            must=[
+                models.FieldCondition(key="owner", match=models.MatchValue(value=OWNER)),
+                models.FieldCondition(key="source", match=models.MatchAny(any=sources)),
+                models.FieldCondition(key="record_type", match=models.MatchAny(any=["spell"])),
+            ]
+        )
+        assert typed["limit"] == search.RECORD_LIMIT
+    # The keyword query holds the question's tokens and the names' tokens, each once.
+    sparse = next(prefetch for prefetch in queries[0]["prefetch"] if prefetch.using == "sparse").query
+    expected = keywords.query_vector("\n".join([pair.question, *names]), KEY)
+    assert sparse.indices == expected.indices
+    assert set(keywords.query_vector("Fireball", KEY).indices) <= set(sparse.indices)
+    assert set(keywords.query_vector(pair.question, KEY).indices) < set(sparse.indices)
+    # The named record comes first, of the tier the backend labels it, then the records search's; Fireball among them.
+    records = [item.record_id for item in found.records]
+    assert records[0] == sun_blade
+    assert found.records[0].tier == "system"
+    assert srd_records.ids["srd-fireball"] in records
+    assert len(records) == len(set(records))
+    assert records_requests(stand_in)[-1] == records
+    # Lines carry counts and seconds, never a name.
+    out = capsys.readouterr().out
+    lines = log_lines(out)
+    resolved = [line for line in lines if line["event"] == "retrieval.terms_resolved"]
+    assert resolved == [resolved[0]]
+    assert (resolved[0]["recordTypes"], resolved[0]["names"], resolved[0]["records"]) == (2, 2, 1)
+    done = [line for line in lines if line["event"] == "retrieval.search_done"][-1]
+    assert isinstance(done["termsSeconds"], float)
+    assert done["resolvedRecords"] == 1
+    for name in names:
+        assert name not in out
+
+
+def test_the_spell_query_ranks_the_resolved_type_with_rrf_adding_scores() -> None:
+    found = [store.Found("a", 0.5, True), store.Found("b", 0.4, True), store.Found("c", 0.3, True)]
+    typed = [store.Found("c", 0.5, True), store.Found("d", 0.45, True)]
+
+    merged = search.merge_records(found, typed, 3)
+
+    assert [item.passage_id for item in merged] == ["c", "a", "d"]
+    assert merged[0].score == pytest.approx(0.8)
+    assert all(item.record for item in merged)
+    assert search.merge_records(found, [], 2) == found[:2]
+
+
+@pytest.mark.parametrize("case", ["empty", "not_found", "down", "refused", "invalid", "late"])
+def test_a_resolution_that_gives_nothing_leaves_the_queries_and_the_sources_exactly_as_before(
+    stand_in: StandIn, srd_records: SrdRecords, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    serve_srd_records(stand_in, srd_records)
+    # A question that names no term of the system ("Como funciona a iniciativa?" in the story's matrix).
+    text = QUESTIONS["q-pt-falling"].question
+    tiers = [tier("system", [SRD])]
+    before = len(srd_records.spy.queries)
+    plain = resolved_sources(stand_in, srd_records.spy, text, tiers, resolver=False)
+    plain_queries = srd_records.spy.queries[before:]
+    capsys.readouterr()
+    stand_in.terms = {"recordTypes": [], "names": [], "records": []}
+    if case == "not_found":
+        stand_in.terms = None
+    elif case in ("down", "refused"):
+        stand_in.terms_status = 503 if case == "down" else 403
+    elif case == "invalid":
+        stand_in.terms = {"recordTypes": ["Not A Key"], "names": ["x"], "records": []}
+    elif case == "late":
+        stand_in.terms = {"recordTypes": ["spell"], "names": ["Fireball"], "records": []}
+        stand_in.terms_delay = 0.5
+    before = len(srd_records.spy.queries)
+
+    started = time.monotonic()
+    found = resolved_sources(stand_in, srd_records.spy, text, tiers, budget=0.2)
+    took = time.monotonic() - started
+
+    assert srd_records.spy.queries[before:] == plain_queries
+    assert found == plain
+    lines = log_lines(capsys.readouterr().out)
+    done = [line for line in lines if line["event"] == "retrieval.search_done"][-1]
+    assert isinstance(done["termsSeconds"], float)
+    unavailable = [line for line in lines if line["event"] == search.TERMS_UNAVAILABLE]
+    if case == "empty":
+        assert unavailable == []
+        assert [line["records"] for line in lines if line["event"] == "retrieval.terms_resolved"] == [0]
+    else:
+        assert len(unavailable) == 1
+        expected = {"not_found": 404, "down": 503, "refused": 403, "invalid": 200, "late": 0}[case]
+        assert unavailable[0]["status"] == expected
+        assert unavailable[0]["level"] == "WARN"
+    if case == "late":
+        # Not waited for past the budget: the answer goes on without it, and the budget waited is its time.
+        assert took < 0.5
+        assert unavailable[0]["reason"] == "timeout"
+        assert done["termsSeconds"] == unavailable[0]["termsSeconds"] == 0.2
+
+
+def test_a_transport_failure_of_the_terms_call_leaves_the_search_as_before(
+    stand_in: StandIn, srd_records: SrdRecords, capsys: pytest.CaptureFixture[str]
+) -> None:
+    serve_srd_records(stand_in, srd_records)
+    text = QUESTIONS["q-pt-falling"].question
+    tiers = [tier("system", [SRD])]
+    plain = resolved_sources(stand_in, srd_records.spy, text, tiers, resolver=False)
+    job = answer_claim(stand_in, with_keys(question_input(text, tiers), CORE_KEYS))
+    api = JobsApi(stand_in.url, CREDENTIAL)
+
+    class Broken:
+        def terms(self, job: ClaimedJob) -> Any:
+            raise httpx.ConnectError("refused")
+
+    capsys.readouterr()
+    found = search.find_sources(
+        job,
+        search.question_input(job.input),
+        embedder=retrieval_fixtures.RecordedOllama().embedder(),
+        stores=lambda: local(srd_records.spy),
+        reader=api,
+        log=TraceLog("test", job.trace_id),
+        record_reader=api,
+        resolver=Broken(),
+    )
+
+    assert found == plain
+    unavailable = [line for line in log_lines(capsys.readouterr().out) if line["event"] == search.TERMS_UNAVAILABLE]
+    assert unavailable[0]["reason"] == "transport:ConnectError"
+
+
+def test_a_refused_records_read_with_named_records_reads_the_found_ones_alone(
+    stand_in: StandIn, srd_records: SrdRecords, capsys: pytest.CaptureFixture[str]
+) -> None:
+    serve_srd_records(stand_in, srd_records)
+    text = QUESTIONS["q-pt-falling"].question
+    tiers = [tier("system", [SRD])]
+    plain = resolved_sources(stand_in, srd_records.spy, text, tiers, resolver=False)
+    # A record that left the scope since the terms were resolved: the backend refuses the whole read.
+    gone = str(uuid.uuid4())
+    stand_in.terms = {"recordTypes": [], "names": [], "records": [gone]}
+    capsys.readouterr()
+
+    found = resolved_sources(stand_in, srd_records.spy, text, tiers)
+
+    assert found == plain
+    assert records_requests(stand_in)[-2][0] == gone
+    assert gone not in records_requests(stand_in)[-1]
+    lines = log_lines(capsys.readouterr().out)
+    unavailable = [line for line in lines if line["event"] == search.TERMS_UNAVAILABLE]
+    assert (unavailable[0]["reason"], unavailable[0]["code"], unavailable[0]["retry"]) == (
+        "records",
+        "scope.passage_refused",
+        False,
+    )
+    assert "status" not in unavailable[0]
+    # The named record was let go: none counts as handed.
+    done = [line for line in lines if line["event"] == "retrieval.search_done"][-1]
+    assert (done["resolvedRecords"], done["resolvedLeftOut"]) == (0, 1)
+
+
+def test_at_most_the_resolved_limit_of_named_records_is_read_and_the_rest_counted(
+    stand_in: StandIn, srd_records: SrdRecords, capsys: pytest.CaptureFixture[str]
+) -> None:
+    serve_srd_records(stand_in, srd_records)
+    named = list(srd_records.ids.values())
+    stand_in.terms = {"recordTypes": [], "names": [], "records": named}
+
+    found = resolved_sources(stand_in, srd_records.spy, QUESTIONS["q-pt-falling"].question, [tier("system", [SRD])])
+
+    # The named ones first, then the found ones, at most `RESOLVED_LIMIT` in all: the prompt holds no more records.
+    records = [item.record_id for item in found.records]
+    assert records == named[: search.RESOLVED_LIMIT]
+    done = [line for line in log_lines(capsys.readouterr().out) if line["event"] == "retrieval.search_done"][-1]
+    assert (done["resolvedRecords"], done["resolvedLeftOut"]) == (search.RESOLVED_LIMIT, 15 - search.RESOLVED_LIMIT)
+
+
+def test_a_library_search_never_resolves_terms(stand_in: StandIn, srd_records: SrdRecords) -> None:
+    serve_fixtures(stand_in)
+    stand_in.terms = {"recordTypes": ["spell"], "names": ["Fireball"], "records": []}
+
+    library_search(stand_in, Library(srd_records.spy), "Fire damage", [tier("system", [SRD])])
+
+    assert terms_requests(stand_in) == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        TermsAnswer(200, ["spell"], ["x"], ["not-a-uuid"]),
+        TermsAnswer(200, ["spell"], ["x"], [str(uuid.uuid4())] * (search.MAX_TERM_RECORDS + 1)),
+        TermsAnswer(200, None, ["x"], []),
+        TermsAnswer(200, ["spell"], [5], []),  # type: ignore[list-item]
+        TermsAnswer(404, code="request.not_found"),
+    ],
+)
+def test_a_terms_answer_out_of_the_contract_is_none(answer: TermsAnswer) -> None:
+    class Resolver:
+        def terms(self, job: ClaimedJob) -> TermsAnswer:
+            return answer
+
+    resolution = search._resolve(Resolver(), fake_job())
+
+    assert resolution.terms is None
+    assert resolution.reason
+    assert resolution.status == answer.status
+    assert resolution.seconds >= 0
+
+
+def test_terms_seconds_is_the_term_calls_own_time(
+    stand_in: StandIn, srd_records: SrdRecords, capsys: pytest.CaptureFixture[str]
+) -> None:
+    serve_srd_records(stand_in, srd_records)
+    stand_in.terms = {"recordTypes": [], "names": [], "records": []}
+    stand_in.terms_delay = 0.3
+
+    resolved_sources(stand_in, srd_records.spy, QUESTIONS["q-pt-falling"].question, [tier("system", [SRD])])
+
+    lines = log_lines(capsys.readouterr().out)
+    done = [line for line in lines if line["event"] == "retrieval.search_done"][-1]
+    resolved = next(line for line in lines if line["event"] == "retrieval.terms_resolved")
+    seconds = done["termsSeconds"]
+    assert isinstance(seconds, float)
+    assert seconds == resolved["termsSeconds"]
+    assert 0.3 <= seconds < 1.0
+    # The embedding (recorded, instant) is timed on its own.
+    embed = done["embedSeconds"]
+    assert isinstance(embed, float)
+    assert embed < 0.3
+
+
+# --- Story 5.5 part A: an artifact overrides a system record
+
+HOUSE = "0195a3c0-0000-7000-8000-00000000a5a1"  # an artifact of the campaign (its own source, as the backend lists it)
+
+
+def serve_override(stand_in: StandIn, lib: RecordLibrary) -> str:
+    """The backend's marks: the campaign's artifact `HOUSE` overrides the SRD's Fireball record; its id."""
+    fireball = lib.spells["srd-fireball"]
+    stand_in.records[fireball] = dataclasses.replace(stand_in.records[fireball], overridden_by=HOUSE)
+    stand_in.records[HOUSE] = StandInRecord(HOUSE, "spell", "Bola de Fogo (casa)", [("Dano", "6d6")], 1, [], fireball)
+    return fireball
+
+
+def test_an_overridden_record_brings_its_artifact_just_before_it_in_one_more_read(
+    stand_in: StandIn, with_records: RecordLibrary, capsys: pytest.CaptureFixture[str]
+) -> None:
+    serve_fixtures(stand_in)
+    serve_records(stand_in, with_records)
+    fireball = serve_override(stand_in, with_records)
+    tiers = [tier("campaign", [HOUSE]), tier("system", [SRD])]
+
+    found = find_sources(stand_in, Library(with_records.spy), SEARCHES["s-fire-damage"].query, tiers)
+
+    records = [item.record_id for item in found.records]
+    assert records.index(HOUSE) == records.index(fireball) - 1
+    house = found.records[records.index(HOUSE)]
+    assert (house.tier, house.overrides, house.overridden_by) == ("campaign", fireball, None)
+    assert found.records[records.index(fireball)].overridden_by == HOUSE
+    # The search found the record, never the artifact: it is read in one more call, of its id alone.
+    reads = records_requests(stand_in)
+    assert len(reads) == 2
+    assert HOUSE not in reads[0]
+    assert reads[1] == [HOUSE]
+    lines = [line for line in log_lines(capsys.readouterr().out) if line["event"] == "answer.overrides_read"]
+    assert [(line["read"], line["overrides"]) for line in lines] == [(1, 1)]
+
+
+def _read(record_id: str, tier_name: str, *, overrides: str | None = None, by: str | None = None) -> ReadRecord:
+    return ReadRecord(record_id, tier_name, "spell", 1, "x", [RecordField("a", "b")], [], overrides, by)
+
+
+def _job() -> ClaimedJob:
+    now = datetime.now(UTC)
+    return ClaimedJob(uuid.uuid4(), uuid.uuid4(), 1, now, now, "question.answer", {}, new_trace_id(), "g" * 43)
+
+
+class _Reader:
+    """A records reader that answers each id it is asked as a campaign record, and counts its calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def records(self, job: ClaimedJob, ids: list[str]) -> RecordsAnswer:
+        self.calls.append(list(ids))
+        return RecordsAnswer(200, [_read(record_id, "campaign", overrides="r") for record_id in ids])
+
+
+def test_a_handed_overrider_moves_before_its_record_and_a_read_without_marks_asks_nothing_more() -> None:
+    reader = _Reader()
+    job = _job()
+    log = TraceLog("test", job.trace_id)
+    plain = [_read("a", "system"), _read("b", "system")]
+
+    assert search.with_overriders(reader, job, plain, job_id="j", log=log) == plain
+    # Handed after its record: moved just before it, and read no more.
+    handed = [_read("x", "system"), _read("r", "system", by="art"), _read("art", "campaign", overrides="r")]
+    ordered = search.with_overriders(reader, job, handed, job_id="j", log=log)
+    assert [item.record_id for item in ordered] == ["x", "art", "r"]
+    assert reader.calls == []
+    # Not handed: read once, even when it overrides two records it leads the first.
+    missing = [_read("r1", "system", by="art"), _read("y", "system"), _read("r2", "system", by="art")]
+    ordered = search.with_overriders(reader, job, missing, job_id="j", log=log)
+    assert [item.record_id for item in ordered] == ["art", "r1", "y", "r2"]
+    assert reader.calls == [["art"]]
+
+
+def test_an_overriding_artifact_the_backend_refuses_or_leaves_out_drops_the_mark_and_the_answer_goes_on(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class Gone(_Reader):
+        def records(self, job: ClaimedJob, ids: list[str]) -> RecordsAnswer:
+            self.calls.append(list(ids))
+            return RecordsAnswer(200, [])
+
+    class Refused(_Reader):
+        def records(self, job: ClaimedJob, ids: list[str]) -> RecordsAnswer:
+            self.calls.append(list(ids))
+            return RecordsAnswer(403, None, "scope.passage_refused")
+
+    job = _job()
+    for reader, code in ((Gone(), search.RECORDS_UNAVAILABLE), (Refused(), "scope.passage_refused")):
+        read = [_read("x", "system"), _read("r", "system", by="art"), _read("y", "system", by="kept")]
+        read.append(_read("kept", "campaign", overrides="y"))
+
+        ordered = search.with_overriders(reader, job, read, job_id="j", log=TraceLog("test", job.trace_id))
+
+        assert reader.calls == [["art"]]
+        # The record whose artifact was not read answers alone, unmarked; the handed overrider still leads its record.
+        assert [(item.record_id, item.overridden_by) for item in ordered] == [
+            ("x", None),
+            ("r", None),
+            ("kept", None),
+            ("y", "kept"),
+        ]
+        lines = [line for line in log_lines(capsys.readouterr().out) if line["event"] == search.OVERRIDES_UNAVAILABLE]
+        assert [(line["missing"], line["code"]) for line in lines] == [(1, code)]
+
+
+# --- Story 10.4: a tier of another owner's sources (the sample library), internal contract 1.32.0
+
+SAMPLE_OWNER = "0195a3c0-0000-7000-8000-0000000000ac"
+SAMPLE_KEY = bytes(range(32, 64))
+
+
+def sample_library() -> Library:
+    """The Portuguese passages indexed for the owner under its key, and the SRD passages for the sample library's
+    reserved owner under that owner's key; copies of the SRD under the owner (its key) are out of every scope."""
+    client = QdrantClient(":memory:")
+    passages = store.PassageStore(client)
+    passages.ensure_collection()
+    vectors = retrieval_fixtures.RecordedOllama().embedder().embed([(item.title, item.text) for item in PASSAGES])
+    points: list[store.Point] = []
+    outside: set[str] = set()
+    for item, vector in zip(PASSAGES, vectors, strict=True):
+        if item.srd:
+            sparse = keywords.keyword_vector(item.text, SAMPLE_KEY)
+            points.append(
+                store.Point(item.passage_id, vector.vector, sparse, SAMPLE_OWNER, SRD, "rulebook", item.page, None)
+            )
+            copy_id = str(uuid.uuid4())
+            outside.add(copy_id)
+            own = keywords.keyword_vector(item.text, KEY)
+            points.append(store.Point(copy_id, vector.vector, own, OWNER, SRD, "rulebook", item.page, None))
+        else:
+            sparse = keywords.keyword_vector(item.text, KEY)
+            points.append(store.Point(item.passage_id, vector.vector, sparse, OWNER, PT, "rulebook", item.page, None))
+    passages.upsert(points)
+    return Library(Spy(client), outside)
+
+
+def sample_tier(sources: list[str]) -> dict[str, Any]:
+    return {**tier("system", sources), "owner": SAMPLE_OWNER, "tokenKey": base64.b64encode(SAMPLE_KEY).decode()}
+
+
+def owner_of(query: dict[str, Any]) -> str:
+    must = query["query_filter"].must
+    return str(next(item.match.value for item in must if item.key == "owner"))
+
+
+def test_a_tier_of_the_sample_library_is_searched_as_its_owner_with_its_key_and_the_others_as_the_askers(
+    stand_in: StandIn,
+) -> None:
+    serve_fixtures(stand_in)
+    lib = sample_library()
+    asked = QUESTIONS["q-pt-exhaustion"].question
+
+    handed = find(stand_in, lib, asked, [tier("campaign", [PT]), sample_tier([SRD])])
+
+    queries = lib.spy.queries
+    assert [owner_of(query) for query in queries] == [OWNER, SAMPLE_OWNER]
+    # One keyword vector per key: the sample tier's sparse prefetch is the question keyed with the sample owner's key.
+    sparse = [next(prefetch.query for prefetch in query["prefetch"] if prefetch.using == "sparse") for query in queries]
+    own, sample = (keywords.query_vector(asked, key) for key in (KEY, SAMPLE_KEY))
+    assert sparse[0].indices == own.indices
+    assert sparse[1].indices == sample.indices
+    assert sparse[0].indices != sparse[1].indices
+    tiers = {item.passage_id: item.tier for item in handed}
+    assert BY_KEY["srd-exhaustion"].passage_id in tiers
+    assert tiers[BY_KEY["srd-exhaustion"].passage_id] == "system"
+    assert lib.outside_ids.isdisjoint(tiers)
+
+
+def sources_of(query: dict[str, Any]) -> list[str]:
+    must = query["query_filter"].must
+    return list(next(item.match.any for item in must if item.key == "source"))
+
+
+def is_records_query(query: dict[str, Any]) -> bool:
+    must_not: object = query["query_filter"].must_not
+    return must_not == [models.IsEmptyCondition(is_empty=models.PayloadField(key="record_type"))]
+
+
+def test_with_a_record_reader_every_query_of_the_sample_tier_records_included_is_its_owners(
+    stand_in: StandIn,
+) -> None:
+    serve_fixtures(stand_in)
+    lib = sample_library()
+
+    find_sources(stand_in, lib, QUESTIONS["q-pt-exhaustion"].question, [tier("campaign", [PT]), sample_tier([SRD])])
+
+    queries = lib.spy.queries
+    system = [query for query in queries if sources_of(query) == [SRD]]
+    campaign = [query for query in queries if sources_of(query) == [PT]]
+    assert len(system) + len(campaign) == len(queries)
+    # The passages query and the records-only query of each tier.
+    assert [is_records_query(query) for query in system] == [False, True]
+    assert [is_records_query(query) for query in campaign] == [False, True]
+    assert {owner_of(query) for query in system} == {SAMPLE_OWNER}
+    assert {owner_of(query) for query in campaign} == {OWNER}
+    for query in system:
+        assert all(
+            models.FieldCondition(key="owner", match=models.MatchValue(value=SAMPLE_OWNER)) in prefetch.filter.must
+            for prefetch in query["prefetch"]
+        )
+
+
+def test_without_its_own_owner_a_tier_is_the_askers_as_before(stand_in: StandIn) -> None:
+    serve_fixtures(stand_in)
+    lib = sample_library()
+    for copy_id in lib.outside_ids:
+        stand_in.passages[copy_id] = StandInPassage(SRD, "A copy.", ["Copy"], 1)
+
+    handed = find(stand_in, lib, QUESTIONS["q-pt-exhaustion"].question, [tier("campaign", [PT]), tier("system", [SRD])])
+
+    assert [owner_of(query) for query in lib.spy.queries] == [OWNER, OWNER]
+    # The SRD the asker holds is only the copies: never the sample owner's points.
+    srd = {item.passage_id for item in PASSAGES if item.srd}
+    assert srd.isdisjoint(item.passage_id for item in handed)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"owner": SAMPLE_OWNER},
+        {"tokenKey": base64.b64encode(SAMPLE_KEY).decode()},
+        {"owner": "not-a-uuid", "tokenKey": base64.b64encode(SAMPLE_KEY).decode()},
+        {"owner": SAMPLE_OWNER, "tokenKey": base64.b64encode(b"short").decode()},
+        {"owner": SAMPLE_OWNER, "tokenKey": "%%%"},
+        {"owner": SAMPLE_OWNER, "tokenKey": 7},
+    ],
+)
+def test_a_tier_owner_without_its_key_or_malformed_is_refused(extra: dict[str, Any]) -> None:
+    raw = question_input("Vorpal Sword", [{**tier("system", [SRD]), **extra}])
+
+    with pytest.raises(search.InputInvalid):
+        search.question_input(raw)
+
+
+def test_a_tier_owner_and_key_are_read_and_never_printed() -> None:
+    checked = search.question_input(question_input("Vorpal Sword", [tier("campaign", [PT]), sample_tier([SRD])]))
+
+    campaign, system = checked.tiers
+    assert campaign.owner is None
+    assert campaign.token_key is None
+    assert campaign.owner_or(OWNER) == OWNER
+    assert campaign.key_or(KEY) == KEY
+    assert system.owner == SAMPLE_OWNER
+    assert system.token_key == SAMPLE_KEY
+    assert system.owner_or(OWNER) == SAMPLE_OWNER
+    assert system.key_or(KEY) == SAMPLE_KEY
+    assert base64.b64encode(SAMPLE_KEY).decode() not in repr(checked)
+    assert repr(SAMPLE_KEY) not in repr(system)

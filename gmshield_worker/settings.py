@@ -6,6 +6,10 @@
   without an account, a password or TLS (`GMSHIELD_REDIS_HOST` and `GMSHIELD_REDIS_PORT` may move
   it), and the worker's credential is the fixed, public test-mode
   value that the backend's test mode knows.
+- L9 part A, in both modes: when `GMSHIELD_BACKEND_URL` is an `https` address, every call to the backend is verified,
+  chain and host name, against the private authority's certificate (`/run/gmshield/certs/ca.crt`) and nothing else.
+  A certificate that is missing, unreadable or not a certificate refuses the start (`setting.invalid`,
+  `GMSHIELD_BACKEND_URL`): an `https` address is never called unverified.
 - No mode: every setting in `REQUIRED_SETTINGS` and every secret in `REQUIRED_SECRETS` are
   required. Redis is reached over TLS verified against the private authority's certificate
   (`/run/gmshield/certs/ca.crt`) unless `GMSHIELD_REDIS_TLS=false`, which only the development
@@ -27,6 +31,16 @@
   worker states at each claim the providers it holds a key for; the backend chooses the provider. Test mode reads none
   of them.
 
+Security report F17 part A: every secret this worker knows (`FILE_SECRETS`: the worker's credential, the Redis password,
+the Qdrant key and the three providers' keys) may also come as a file named after the setting in
+`/run/gmshield/secrets` (`with_secret_files`). The value is the file's whole content (UTF-8) with one trailing line end
+removed, then checked and used exactly as the same value from the environment; an empty or blank file counts as unset.
+Any other file in the folder is ignored, and without the folder nothing changes. Refused, by name: a name both in the
+environment (not blank) and in a file (`setting.environment_and_file`); a listed file that cannot be read, is not a
+regular file, is larger than 64 KiB or is not UTF-8, a link to nothing included (`setting.file_unusable`); a secret file
+beside test mode (`mode.test_with_production_secret`). A value from a file is never written into `os.environ`, so no
+child process inherits it.
+
 Before any of these, `check_tracing` refuses a start (`tracing.on`) when any trace export is on (Story 2.10): LangSmith
 tracing, its OpenTelemetry export or its gateway, any OpenTelemetry exporter, or Anthropic's content capture. Prompts
 and answers carry library text, which must never leave for a tracing service.
@@ -36,10 +50,13 @@ A refusal names settings and never holds a value.
 
 from __future__ import annotations
 
+import os
 import re
+import ssl
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -72,7 +89,8 @@ DEFAULT_WORK_DIR = "/var/lib/gmshield-worker/work"
 DEFAULT_REDIS_PORT = 6379
 DEFAULT_INTERACTIVE_CAPACITY = 2
 MAX_INTERACTIVE_CAPACITY = 16
-# The private authority's certificate, mounted read-only by the pipeline (`certs = true`): Redis and Qdrant.
+# The private authority's certificate, mounted read-only by the pipeline (`certs = true`): Redis, Qdrant and, from
+# L9 part A, the backend when its address is https.
 REDIS_CA_FILE = "/run/gmshield/certs/ca.crt"
 CA_FILE = REDIS_CA_FILE
 
@@ -84,6 +102,11 @@ REQUIRED_SETTINGS: tuple[str, ...] = (BACKEND_URL, REDIS_HOST, REDIS_USERNAME, O
 REQUIRED_SECRETS: tuple[str, ...] = (WORKER_CREDENTIAL, REDIS_PASSWORD, QDRANT_API_KEY)
 # The model providers' keys (Story 2.10), in the order a refusal names them.
 MODEL_KEYS: tuple[str, ...] = (AZURE_OPENAI_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY)
+# F17 part A: where the pipeline will mount the worker's secrets (read-only), beside the certificates. Fixed.
+SECRETS_DIR = "/run/gmshield/secrets"
+# The secrets read from that folder; any other file there is ignored.
+FILE_SECRETS: tuple[str, ...] = (WORKER_CREDENTIAL, REDIS_PASSWORD, QDRANT_API_KEY, *MODEL_KEYS)
+MAX_SECRET_FILE_BYTES = 64 * 1024
 # The providers, as the backend names them; test mode states all three.
 AZURE_OPENAI = "azure-openai"
 ANTHROPIC = "anthropic"
@@ -98,7 +121,15 @@ _PROVIDER_KEY = re.compile(r"[\x21-\x7e]{1,512}", re.ASCII)
 # The Azure OpenAI resource's v1 API: https://<host>/openai/v1/ (Story 2.10). No api-version is ever sent.
 AZURE_OPENAI_PATH = "/openai/v1/"
 
-type RefusalReason = Literal["mode.unknown", "setting.missing", "setting.invalid", "tracing.on"]
+type RefusalReason = Literal[
+    "mode.unknown",
+    "setting.missing",
+    "setting.invalid",
+    "tracing.on",
+    "setting.environment_and_file",
+    "setting.file_unusable",
+    "mode.test_with_production_secret",
+]
 
 # Trace exports (Story 2.10): on when truthy, when set, or when not `none`.
 # LangSmith reads each switch under both prefixes (langsmith 0.14.16: `TRACING_V2`, else `TRACING`; `OTEL_ENABLED`;
@@ -178,6 +209,8 @@ class Settings:
     test_mode: bool
     backend_url: str
     work_dir: str
+    # The private authority's certificate that every backend call is verified against; `None` for an http address.
+    backend_ca_file: str | None = None
     redis: RedisSettings = field(default_factory=RedisSettings)
     index: IndexSettings = field(default_factory=IndexSettings)
     interactive_capacity: int = DEFAULT_INTERACTIVE_CAPACITY
@@ -188,6 +221,76 @@ class Settings:
 
 def _present(value: str | None) -> bool:
     return value is not None and value.strip() != ""
+
+
+class _UnusableFile(OSError):
+    """A listed secret file that is there but cannot be used. Carries nothing: neither a path nor a value. An `OSError`,
+    so that one `except OSError` catches it with every read error (no tuple: Semgrep cannot parse PEP 758's form)."""
+
+
+def _without_one_line_end(text: str) -> str:
+    """The text without one trailing `\\r\\n` or `\\n`; any other trailing character stays."""
+    if text.endswith("\r\n"):
+        return text[:-2]
+    if text.endswith("\n"):
+        return text[:-1]
+    return text
+
+
+def _secret_file(path: Path) -> str | None:
+    """The file's value, or `None` when there is no such file (or no folder). Raises `OSError` (its subclass
+    `_UnusableFile` included) when the file is there but cannot be read, is not a regular file, is too large or is not
+    UTF-8."""
+    try:
+        status = os.stat(path)
+    except FileNotFoundError:
+        if path.is_symlink():  # a link to nothing: there, but it cannot be read
+            raise _UnusableFile from None
+        return None
+    if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_SECRET_FILE_BYTES:
+        raise _UnusableFile
+    with path.open("rb") as file:
+        data = file.read(MAX_SECRET_FILE_BYTES + 1)
+    if len(data) > MAX_SECRET_FILE_BYTES:
+        raise _UnusableFile
+    try:
+        return _without_one_line_end(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise _UnusableFile from None
+
+
+def read_secret_files(environment: Mapping[str, str], folder: str | Path = SECRETS_DIR) -> dict[str, str]:
+    """The values of `FILE_SECRETS` given as files in `folder` (not empty or blank), or a `SettingsRefused` that names
+    the settings: a file that cannot be used, a name also set in the environment, or a secret file beside test mode."""
+    values: dict[str, str] = {}
+    unusable: list[str] = []
+    twice: list[str] = []
+    for name in FILE_SECRETS:
+        try:
+            value = _secret_file(Path(folder) / name)
+        except OSError:  # unreadable, unusable or not UTF-8 (`_UnusableFile`); the cause is never printed
+            unusable.append(name)
+            continue
+        if value is None or not _present(value):
+            continue  # empty or blank: unset, as a blank variable is
+        if _present(environment.get(name)):
+            twice.append(name)
+        else:
+            values[name] = value
+    if unusable:
+        raise SettingsRefused("setting.file_unusable", unusable)
+    if twice:
+        raise SettingsRefused("setting.environment_and_file", twice)
+    # Only test mode: any other mode is refused by `check_settings` (`mode.unknown`).
+    if values and environment.get(MODE) == TEST_MODE:
+        raise SettingsRefused("mode.test_with_production_secret", [MODE, *values])
+    return values
+
+
+def with_secret_files(environment: Mapping[str, str], folder: str | Path = SECRETS_DIR) -> dict[str, str]:
+    """A copy of the environment with the secrets given as files added (see `read_secret_files`). `os.environ` is
+    never changed, so a child process never inherits a value read from a file."""
+    return {**environment, **read_secret_files(environment, folder)}
 
 
 def check_tracing(environment: Mapping[str, str]) -> None:
@@ -226,6 +329,26 @@ def _is_http_url(value: str) -> bool:
         and not url.query
         and not url.fragment
     )
+
+
+def backend_tls_context(ca_file: str) -> ssl.SSLContext:
+    """The TLS context of the calls to an https backend: TLS 1.3, the chain and the host name verified, and the
+    private authority's certificate as the only trusted one (the system's authorities are not loaded). Raises
+    `OSError` or `ssl.SSLError` when the file cannot be read or holds no certificate."""
+    context = ssl.create_default_context(cafile=ca_file)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    return context
+
+
+def _backend_ca_file(backend_url: str, ca_file: str) -> str | None:
+    """The certificate an https backend is verified against, `None` for http; refuses when it cannot be used."""
+    if urlsplit(backend_url).scheme != "https":
+        return None
+    try:
+        backend_tls_context(ca_file)
+    except OSError:  # missing, unreadable or not a certificate (ssl.SSLError is one); the cause is never printed
+        raise SettingsRefused("setting.invalid", [BACKEND_URL]) from None
+    return ca_file
 
 
 def _whole_number(value: str | None, default: int, low: int, high: int) -> int | None:
@@ -322,8 +445,9 @@ def _model_keys(environment: Mapping[str, str], test_mode: bool) -> ModelKeys:
     )
 
 
-def check_settings(environment: Mapping[str, str]) -> Settings:
-    """The settings, or a `SettingsRefused` that names what is wrong."""
+def check_settings(environment: Mapping[str, str], *, ca_file: str | None = None) -> Settings:
+    """The settings, or a `SettingsRefused` that names what is wrong. `ca_file` is where the private authority's
+    certificate is looked for when the backend's address is https: `CA_FILE` unless the tests give theirs."""
     mode = environment.get(MODE)
     test_mode = _present(mode)
     if test_mode and mode != TEST_MODE:
@@ -339,6 +463,7 @@ def check_settings(environment: Mapping[str, str]) -> Settings:
     backend_url = configured_url.strip() if configured_url and _present(configured_url) else TEST_MODE_BACKEND_URL
     if not _is_http_url(backend_url):
         raise SettingsRefused("setting.invalid", [BACKEND_URL])
+    backend_ca_file = _backend_ca_file(backend_url, ca_file or CA_FILE)
 
     configured_dir = environment.get(WORK_DIR)
     work_dir = configured_dir.strip() if configured_dir and _present(configured_dir) else DEFAULT_WORK_DIR
@@ -365,6 +490,7 @@ def check_settings(environment: Mapping[str, str]) -> Settings:
         test_mode=test_mode,
         backend_url=backend_url.rstrip("/"),
         work_dir=str(path),
+        backend_ca_file=backend_ca_file,
         redis=_redis_settings(environment, test_mode),
         index=_index_settings(environment, test_mode),
         interactive_capacity=capacity,

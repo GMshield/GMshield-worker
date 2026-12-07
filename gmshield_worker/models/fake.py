@@ -20,6 +20,62 @@ turn change it:
 - `fake:tool`: when `read_passages` is bound and no tool result is in the conversation yet, a call of `read_passages`
   with the passage ids of the user turn; once the results are in, the answer cites them.
 
+Story 4.2: when the records schema (`RECORDS_TOOL`, as `ingestion.records` names it) is bound as structured output,
+the answer is one call of it: a record for each `fake:record <type> <name>` line of a passage block (the type a record
+type key, Story 4.4 part B: `fake:record talento Ataque Poderoso`) (`<passage
+id="…" …>`), with one field and that passage's id, and no record otherwise, so the pipeline's end-to-end run reads
+prose into no record. `fake:refusal` and `fake:truncated` give no call and their stop, `fake:outage` fails as above.
+From Story 4.4 the call also holds a proposal for each `fake:proposal <record_type|term> <name>` line of a passage
+block, which quotes that line as its example (and, for a term, as its definition), and none otherwise.
+
+Story 4.3 part C: a record block of the user turn (`<record id="…" tier="…" …>`, as `lanes.answer.user_turn` writes
+it after the passages) is cited by its id as a passage is, in the order the blocks come, with its tier like a
+passage's.
+
+Story 5.5 part A: an artifact's record block that names the record it overrides (`overrides="…"`, which
+`lanes.answer.record_block` writes only when that record is handed too) always meets that record's block of another
+tier (campaign and system), so the answer is one paragraph per tier, the artifact's campaign paragraph first: the fake
+reads an override as the tiers disagreeing, as `lanes.answer.SYSTEM_PROMPT` tells a real model to.
+
+Story 5.3 part A: when its system message is a draft's (it holds `DRAFT_MARKER`, which only `lanes.draft.DRAFT_PROMPT`
+writes there), it writes a draft instead (`draft_text`): "Rascunho simulado (provider)" under a heading, one field
+citing each id it was given, in their order and with no tier marker, or one sentence when it was given none; the model
+paragraph and the directives work as for an answer.
+
+Story 5.3 part B: when the draft's proposal schema (`PROPOSAL_TOOL`, as `lanes.draft.PROPOSAL_TITLE` names it) is
+bound as structured output, the answer is one call of it: `{name, recordType}` from a `fake:draft <type> <name>` line of
+the request (the `<question>` element only, never the draft or the record types; the type a record type key, or `none`
+for null), else "Rascunho simulado" with the first record type key of the user turn (`<record-type key="…">`), or null
+when it lists none. `fake:refusal` and `fake:truncated` give no call and their stop, as for the records schema.
+
+Story 7.3: when a draft's system message holds the fit rules (`FIT_MARKER`, the words that open them in
+`lanes.draft.DRAFT_PROMPT`) and the request (the `<question>` element) asks for loot or an encounter (`_FIT_REQUEST`: a
+word such as saque, tesouro, loot, treasure, encontro or encounter), the draft is fitted (`fit_text`): after its fields,
+one line citing each passage whose text holds `fake:guidance` (`GUIDANCE`), or `NO_GUIDANCE` when none does, then a
+`FIT_HEADING` section naming the request, the user turn's `<party>` (each unset value "não definido", the whole party
+"não definido" without one) and the guidance passages' ids. Any other draft, and a draft given no id, is as before.
+
+Story 7.4: when a draft's system message holds the mechanics rules (`MECHANICS_MARKER`, the words that open them in
+`lanes.draft.DRAFT_PROMPT`) and the request (the `<question>` element) asks how the system expresses an idea
+(`_MECHANICS_REQUEST`: a word starting with mecânic, mechanic or express), the draft is an idea's mechanics
+(`mechanics_text`), whatever the fit would say: under the draft's heading, a `COVERED_HEADING` section citing each
+passage or record whose text holds `fake:mechanic` (`MECHANIC`), in the order given, then an `ADD_HEADING` section with
+one uncited line (`TO_ADD`); when no block holds it, only the draft's nothing-fits sentence, with no heading and no id.
+The model paragraph and the directives work as for any draft.
+
+Story 7.5 part A: when the rule check's schema (`CONFLICTS_TOOL`, as `lanes.conflict.CONFLICT_TITLE` names it) is bound
+as structured output, the answer is one call of it: `{conflicts}` with one conflict for each record block of the user
+turn (`<record id="…" …>`, read through `_DATA_BLOCK`) whose text holds `fake:conflict` (`CONFLICT`), in the order
+given, each with the fixed sentence `CONFLICT_SENTENCE`; none when no block holds it. `fake:refusal` and
+`fake:truncated` give no call and their stop, `fake:outage` fails, as for the records schema.
+
+Story 7.6 part A: when the balance check's schema (`BALANCE_TOOL`, as `lanes.balance.BALANCE_TITLE` names it) is bound
+as structured output, the answer is one call of it. When the checked content (the `<checked …>` element of the user
+turn) holds `fake:level` (`LEVEL`), the level is `FAKE_LEVEL`, the comparable ids are those of the record blocks (read
+through `_DATA_BLOCK`) whose text holds `fake:same` (`SAME`), in the order given, and the values are the fixed
+`BALANCE_VALUES` (one above, one within); otherwise there is no level, no id and no value. `fake:refusal`,
+`fake:truncated` and `fake:outage` work as for the rule check.
+
 Story 3.10: the earlier turns of a conversation (`<earlier-turn>` elements, as `lanes.answer.user_turn` writes them) are
 left out before anything is read from a user turn, so a directive or an id in an earlier question or answer neither
 changes the answer nor is cited: directives and cited ids come from the question and the passages only.
@@ -28,6 +84,7 @@ changes the answer nor is cited: directives and cited ids come from the question
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -50,13 +107,69 @@ OUTAGE = "fake:outage"
 TRUNCATED = "fake:truncated"
 TOOL = "fake:tool"
 READ_PASSAGES = "read_passages"
+# Story 4.2: the records step's structured output, and the line that asks the fake for one record.
+RECORDS_TOOL = "extracted_records"
+RECORD = "fake:record"
+_RECORD_BLOCK = re.compile(r'<passage id="([0-9a-f-]{36})"[^>]*>(.*?)</passage>', re.ASCII | re.DOTALL)
+# The name starts with a character that is no blank, so no run of blanks is ever matched two ways (linear).
+_RECORD_LINE = re.compile(r"fake:record[ \t]+([a-z][a-z0-9_]{0,31})[ \t]+([^\s<][^\n<]{0,199})")
+# Story 5.3 part B: the draft's proposal schema, the line of the request that sets its answer (the same linear shape
+# as a record's line), the request element and a record type block of the proposal's user turn.
+PROPOSAL_TOOL = "draft_proposal"
+DRAFT_PROPOSAL = "fake:draft"
+DRAFT_DEFAULT_NAME = "Rascunho simulado"
+_DRAFT_LINE = re.compile(r"fake:draft[ \t]+([a-z][a-z0-9_]{0,31})[ \t]+([^\s<][^\n<]{0,199})")
+_QUESTION = re.compile(r"<question>(.*?)</question>", re.DOTALL)
+_RECORD_TYPE = re.compile(r'<record-type key="([a-z][a-z0-9_]{0,31})">', re.ASCII)
+# Story 4.4: the line that asks the fake for one proposal, which quotes the line itself (the same linear shape).
+PROPOSAL = "fake:proposal"
+_PROPOSAL_LINE = re.compile(r"fake:proposal[ \t]+(record_type|term)[ \t]+([^\s<][^\n<]{0,119})")
 _PASSAGE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII)
-# A data block's id and tier, as `lanes.answer.user_turn` writes them.
-_TIERED = re.compile(r'<passage id="([0-9a-f-]{36})" tier="([a-z]+)"', re.ASCII)
+# A data block's id and tier, as `lanes.answer.user_turn` writes them: a passage's or (Story 4.3 part C) a record's.
+_TIERED = re.compile(r'<(?:passage|record) id="([0-9a-f-]{36})" tier="([a-z]+)"', re.ASCII)
 TIER_ORDER = ("campaign", "system", "other")
 # Story 3.8: the marker the model-knowledge rule names in the system message, and that opens the fake's model paragraph.
 MODEL_MARKER = "[[tier:model]]"
+# Story 5.3 part A: the words that open a draft's system message (`lanes.draft.DRAFT_PROMPT`), which tell the fake to
+# write a draft instead of an answer.
+DRAFT_MARKER = "You write a draft of game content"
 _CHUNK = 7
+# Story 7.3: the words that open the fit rules of a draft's system message (`lanes.draft.FIT_RULES`), the request words
+# of a loot or encounter draft, the passage line that marks treasure or difficulty guidance, the user turn's party
+# element (`lanes.answer.party_block`), and the fitted draft's texts.
+FIT_MARKER = "When the request is for loot"
+_FIT_REQUEST = re.compile(r"\b(?:saques?|tesouros?|loot|treasure|encontros?|encounters?)\b", re.IGNORECASE)
+GUIDANCE = "fake:guidance"
+_PARTY = re.compile(r'<party(?: size="([0-9]{1,6})")?(?: level="([0-9]{1,6})")?/>', re.ASCII)
+FIT_HEADING = "## Base do ajuste"
+NO_GUIDANCE = "As fontes não trazem orientação de tesouro nem de dificuldade: nenhum patamar, raridade ou dificuldade."
+UNSET = "não definido"
+# Story 7.4: the words that open the mechanics rules of a draft's system message (`lanes.draft.MECHANICS_RULES`), the
+# request words of an idea to express in the system's mechanics, the line that marks a close mechanic in a passage or a
+# record block, and the mechanics draft's texts.
+MECHANICS_MARKER = "When the request describes an idea"
+_MECHANICS_REQUEST = re.compile(r"\b(?:mecânic|mechanic|express)", re.IGNORECASE)
+MECHANIC = "fake:mechanic"
+_DATA_BLOCK = re.compile(r'<(?:passage|record) id="([0-9a-f-]{36})"[^>]*>(.*?)</(?:passage|record)>', re.DOTALL)
+COVERED_HEADING = "## O que o sistema já cobre"
+ADD_HEADING = "## O que você precisaria acrescentar"
+TO_ADD = "- O restante da ideia, sem número nem escala: fica por sua conta."
+# Story 7.5 part A: the rule check's structured output, the line of a record block that marks a conflict, and the
+# fixed sentence of each conflict.
+CONFLICTS_TOOL = "rule_conflicts"
+CONFLICT = "fake:conflict"
+CONFLICT_SENTENCE = "A regra nova contradiz esta regra simulada."
+# Story 7.6 part A: the balance check's structured output, the line of the checked content that gives it a level, the
+# line of a record block that marks it of the same level, and the fake's fixed level and values.
+BALANCE_TOOL = "balance_check"
+LEVEL = "fake:level"
+SAME = "fake:same"
+FAKE_LEVEL = "nível falso"
+BALANCE_VALUES = (
+    {"name": "Bônus", "verdict": "above", "explanation": "Os registros do mesmo nível dão menos; este dá mais."},
+    {"name": "Custo", "verdict": "within", "explanation": "Dentro do que os registros do mesmo nível cobram."},
+)
+_CHECKED = re.compile(r"<checked [^>]*>(.*?)</checked>", re.DOTALL)
 # Story 3.10: an earlier turn of the conversation, as `lanes.answer.user_turn` writes it (its text escaped inside).
 _EARLIER_OPEN = "<earlier-turn>"
 _EARLIER_CLOSE = "</earlier-turn>"
@@ -85,6 +198,70 @@ def _digest(messages: Sequence[BaseMessage]) -> str:
     return hashlib.sha256(joined.encode()).hexdigest()[:24]
 
 
+def fake_records(text: str) -> list[dict[str, Any]]:
+    """The fake's records (Story 4.2): one per `fake:record <type> <name>` line of each passage block, in order."""
+    found: list[dict[str, Any]] = []
+    for passage_id, body in _RECORD_BLOCK.findall(text):
+        for kind, name in _RECORD_LINE.findall(body):
+            found.append(
+                {
+                    "type": kind,
+                    "name": name.strip(),
+                    "fields": [{"name": "Fonte", "value": "simulada"}],
+                    "passageIds": [passage_id],
+                }
+            )
+    return found
+
+
+def fake_proposals(text: str) -> list[dict[str, Any]]:
+    """The fake's proposals (Story 4.4): one per `fake:proposal <record_type|term> <name>` line of each passage block,
+    in order, quoting the line itself as its example (and a term's definition)."""
+    found: list[dict[str, Any]] = []
+    for passage_id, body in _RECORD_BLOCK.findall(text):
+        for match in _PROPOSAL_LINE.finditer(body):
+            kind, quote = match.group(1), match.group(0).strip()
+            found.append(
+                {
+                    "kind": kind,
+                    "name": match.group(2).strip(),
+                    "definition": quote if kind == "term" else "",
+                    "examples": [{"passageId": passage_id, "quote": quote}],
+                }
+            )
+    return found
+
+
+def fake_draft_proposal(text: str) -> dict[str, str | None]:
+    """The fake's draft proposal (Story 5.3 part B), as the module says: from the request's `fake:draft` line, else
+    `DRAFT_DEFAULT_NAME` with the first record type key listed."""
+    request = _QUESTION.search(text)
+    line = _DRAFT_LINE.search(request.group(1)) if request is not None else None
+    if line is not None:
+        kind = line.group(1)
+        return {"name": html.unescape(line.group(2).strip()), "recordType": None if kind == "none" else kind}
+    first = _RECORD_TYPE.search(text)
+    return {"name": DRAFT_DEFAULT_NAME, "recordType": first.group(1) if first is not None else None}
+
+
+def fake_conflicts(text: str) -> dict[str, Any]:
+    """The fake's rule check (Story 7.5 part A): one conflict with `CONFLICT_SENTENCE` for each data block of `text` (a
+    rule check's are records) whose body holds `CONFLICT`, in order, each once."""
+    ids = dict.fromkeys(record_id for record_id, body in _DATA_BLOCK.findall(text) if CONFLICT in body)
+    return {"conflicts": [{"recordId": record_id, "disagreement": CONFLICT_SENTENCE} for record_id in ids]}
+
+
+def fake_balance(text: str) -> dict[str, Any]:
+    """The fake's balance check (Story 7.6 part A): `FAKE_LEVEL`, the ids of the record blocks of `text` whose body
+    holds `SAME` (in order, each once) and `BALANCE_VALUES` when the checked content holds `LEVEL`; no level, no id and
+    no value otherwise."""
+    checked = _CHECKED.search(text)
+    if checked is None or LEVEL not in checked.group(1):
+        return {"level": None, "comparableIds": [], "values": []}
+    ids = dict.fromkeys(record_id for record_id, body in _DATA_BLOCK.findall(text) if SAME in body)
+    return {"level": FAKE_LEVEL, "comparableIds": list(ids), "values": [dict(value) for value in BALANCE_VALUES]}
+
+
 def answer_text(
     provider: str, ids: Sequence[str], tiers: Mapping[str, str] | None = None, *, model_knowledge: bool = False
 ) -> str:
@@ -96,6 +273,77 @@ def answer_text(
         return model if model_knowledge else f"Resposta simulada ({provider}): as fontes não dizem nada sobre isso."
     sourced = _sourced_text(provider, ids, tiers)
     return f"{sourced}\n\n{model}" if model_knowledge else sourced
+
+
+def draft_model_paragraph(provider: str) -> str:
+    """The uncited model paragraph a fake draft ends with when model knowledge is on, opened by `MODEL_MARKER`."""
+    return f"{MODEL_MARKER}Conhecimento do modelo simulado ({provider}): em geral, assim se faz."
+
+
+def draft_text(provider: str, ids: Sequence[str], *, model_knowledge: bool = False, fit: str | None = None) -> str:
+    """The fake's draft (Story 5.3 part A): a heading naming "Rascunho simulado (provider)", then one cited field per
+    id in the order given (the backend's tier order, campaign first), with no tier marker; without any id, one sentence
+    saying nothing fits. Story 7.3: a fitted draft's `fit` (`fit_text`) follows its fields. With `model_knowledge`, a
+    last paragraph opened by `MODEL_MARKER`, uncited, as `answer_text` adds it; with no id, only that paragraph."""
+    model = draft_model_paragraph(provider)
+    if not ids:
+        return model if model_knowledge else f"Rascunho simulado ({provider}): nada nas fontes serve para este pedido."
+    fields = "\n".join(f"- Elemento {number}: da fonte ✓[[{source}]]" for number, source in enumerate(ids, 1))
+    drafted = f"## Rascunho simulado ({provider})\n\n{fields}\n\nFim."
+    if fit is not None:
+        drafted = f"{drafted}\n\n{fit}"
+    return f"{drafted}\n\n{model}" if model_knowledge else drafted
+
+
+def mechanics_text(provider: str, close: Sequence[str], *, model_knowledge: bool = False) -> str:
+    """An idea's mechanics (Story 7.4): under the draft's heading, the `COVERED_HEADING` section citing each `close`
+    id in order, then the `ADD_HEADING` section with `TO_ADD`, uncited; without a close id, `draft_text`'s nothing-fits
+    sentence. With `model_knowledge`, the last paragraph is `draft_model_paragraph`."""
+    if not close:
+        return draft_text(provider, [], model_knowledge=model_knowledge)
+    covered = "\n".join(f"- Mecânica {number}: da fonte ✓[[{source}]]" for number, source in enumerate(close, 1))
+    drafted = f"## Rascunho simulado ({provider})\n\n{COVERED_HEADING}\n\n{covered}\n\n{ADD_HEADING}\n\n{TO_ADD}"
+    return f"{drafted}\n\n{draft_model_paragraph(provider)}" if model_knowledge else drafted
+
+
+def expressed(system: str, asked: str, given: str) -> list[str] | None:
+    """Story 7.4: the ids of the close mechanics (each passage or record block of `given` holding `MECHANIC`, in order)
+    when the system message holds `MECHANICS_MARKER` and the request asks how the system expresses an idea; None
+    otherwise."""
+    if MECHANICS_MARKER not in system:
+        return None
+    request = _QUESTION.search(asked)
+    wanted = html.unescape(request.group(1)) if request is not None else ""
+    if _MECHANICS_REQUEST.search(wanted) is None:
+        return None
+    return list(dict.fromkeys(block_id for block_id, body in _DATA_BLOCK.findall(given) if MECHANIC in body))
+
+
+def fit_text(request: str, guidance: Sequence[str], size: str | None, level: str | None) -> str:
+    """The fit of a loot or encounter draft (Story 7.3): a line citing each guidance passage (or `NO_GUIDANCE` without
+    one), then the `FIT_HEADING` section: the request as the creature, the party (`UNSET` for an unset value, or for the
+    whole party without one) and the guidance ids."""
+    cited = " ".join(f"✓[[{passage_id}]]" for passage_id in guidance)
+    lead = f"Ajuste simulado: conforme a orientação das fontes {cited}" if guidance else NO_GUIDANCE
+    party = UNSET if size is None and level is None else f"{size or UNSET} jogadores, nível {level or UNSET}"
+    sources = cited or "nenhuma"
+    creature = " ".join(request.split())
+    return f"{lead}\n\n{FIT_HEADING}\n\n- Criatura: {creature}\n- Grupo: {party}\n- Orientação: {sources}"
+
+
+def fitted(system: str, asked: str, given: str) -> str | None:
+    """Story 7.3: the fit of this draft (`fit_text`) when its system message holds `FIT_MARKER` and its request asks
+    for loot or an encounter; None otherwise."""
+    if FIT_MARKER not in system:
+        return None
+    request = _QUESTION.search(asked)
+    wanted = html.unescape(request.group(1)) if request is not None else ""
+    if _FIT_REQUEST.search(wanted) is None:
+        return None
+    guidance = [passage_id for passage_id, body in _RECORD_BLOCK.findall(given) if GUIDANCE in body]
+    party = _PARTY.search(asked)
+    size, level = (party.group(1), party.group(2)) if party is not None else (None, None)
+    return fit_text(wanted, list(dict.fromkeys(guidance)), size, level)
 
 
 def _sourced_text(provider: str, ids: Sequence[str], tiers: Mapping[str, str] | None) -> str:
@@ -150,7 +398,11 @@ class FakeChatModel(BaseChatModel):
             chunk = generation.message
             if isinstance(chunk, AIMessageChunk):
                 whole = chunk if whole is None else whole + chunk
-        message = AIMessage(content="") if whole is None else AIMessage(**whole.model_dump(exclude={"type"}))
+        message = (
+            AIMessage(content="")
+            if whole is None
+            else AIMessage(**whole.model_dump(exclude={"type", "tool_call_chunks", "chunk_position"}))
+        )
         return ChatResult(generations=[ChatGeneration(message=message)])
 
     def _stream(
@@ -171,6 +423,23 @@ class FakeChatModel(BaseChatModel):
         response_id = f"msg_fake{digest}" if anthropic else f"chatcmpl-fake{digest}"
         words = sum(len(_text(message).split()) for message in messages)
 
+        if RECORDS_TOOL in tools:
+            yield from self._records(asked, response_id, words, anthropic=anthropic, digest=digest)
+            return
+
+        # The one-call structured answers (Stories 5.3, 7.5, 7.6), each read from the user turn.
+        answers: dict[str, Callable[[str], Mapping[str, Any]]] = {
+            BALANCE_TOOL: fake_balance,
+            CONFLICTS_TOOL: fake_conflicts,
+            PROPOSAL_TOOL: fake_draft_proposal,
+        }
+        for tool, answer in answers.items():
+            if tool in tools:
+                yield from self._structured(
+                    tool, answer(asked), asked, response_id, words, anthropic=anthropic, digest=digest
+                )
+                return
+
         if TOOL in asked and READ_PASSAGES in tools and not results:
             ids = list(dict.fromkeys(_PASSAGE_ID.findall(asked)))
             call = tool_call_chunk(
@@ -182,12 +451,16 @@ class FakeChatModel(BaseChatModel):
 
         given = " ".join(_text(message) for message in results) if results else asked
         tiers = {passage_id: tier for passage_id, tier in _TIERED.findall(given)}
-        model_knowledge = any(
-            isinstance(message, SystemMessage) and MODEL_MARKER in _text(message) for message in messages
-        )
-        text = answer_text(
-            self.provider, list(dict.fromkeys(_PASSAGE_ID.findall(given))), tiers, model_knowledge=model_knowledge
-        )
+        system = " ".join(_text(message) for message in messages if isinstance(message, SystemMessage))
+        model_knowledge = MODEL_MARKER in system
+        cited = list(dict.fromkeys(_PASSAGE_ID.findall(given)))
+        if DRAFT_MARKER in system and (close := expressed(system, asked, given)) is not None:
+            text = mechanics_text(self.provider, close, model_knowledge=model_knowledge)
+        elif DRAFT_MARKER in system:
+            fit = fitted(system, asked, given)
+            text = draft_text(self.provider, cited, model_knowledge=model_knowledge, fit=fit)
+        else:
+            text = answer_text(self.provider, cited, tiers, model_knowledge=model_knowledge)
         if REFUSAL in asked:
             text, stop_reason = "", "refusal" if anthropic else "content_filter"
         elif TRUNCATED in asked:
@@ -199,6 +472,40 @@ class FakeChatModel(BaseChatModel):
         for piece in pieces:
             yield self._chunk(AIMessageChunk(content=piece), response_id, first=False)
         yield self._last(stop_reason, response_id, words, len(pieces))
+
+    def _records(
+        self, asked: str, response_id: str, words: int, *, anthropic: bool, digest: str
+    ) -> Iterator[ChatGenerationChunk]:
+        """The structured answer of a records step (Story 4.2): one call of `RECORDS_TOOL` (from Story 4.4 with its
+        proposals), or a refusal's or a truncation's stop with no call."""
+        found = {"records": fake_records(asked), "proposals": fake_proposals(asked)}
+        yield from self._structured(RECORDS_TOOL, found, asked, response_id, words, anthropic=anthropic, digest=digest)
+
+    def _structured(
+        self,
+        tool: str,
+        answer: Mapping[str, Any],
+        asked: str,
+        response_id: str,
+        words: int,
+        *,
+        anthropic: bool,
+        digest: str,
+    ) -> Iterator[ChatGenerationChunk]:
+        """A structured answer: one call of `tool` with `answer` as its arguments, or a refusal's or a truncation's
+        stop with no call."""
+        if REFUSAL in asked:
+            yield self._chunk(AIMessageChunk(content=""), response_id, first=True)
+            yield self._last("refusal" if anthropic else "content_filter", response_id, words, 0)
+            return
+        if TRUNCATED in asked:
+            yield self._chunk(AIMessageChunk(content=""), response_id, first=True)
+            yield self._last("max_tokens" if anthropic else "length", response_id, words, 1)
+            return
+        args = json.dumps(answer, ensure_ascii=False)
+        call = tool_call_chunk(name=tool, args=args, id=f"call_fake{digest[:12]}", index=0)
+        yield self._chunk(AIMessageChunk(content="", tool_call_chunks=[call]), response_id, first=True)
+        yield self._last("tool_use" if anthropic else "tool_calls", response_id, words, 1)
 
     def _chunk(self, message: AIMessageChunk, response_id: str, *, first: bool) -> ChatGenerationChunk:
         if self.provider != ANTHROPIC:

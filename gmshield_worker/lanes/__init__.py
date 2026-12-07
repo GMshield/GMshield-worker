@@ -19,7 +19,7 @@ import socket
 import threading
 from dataclasses import dataclass, field
 
-from gmshield_worker.backend.client import JobsApi
+from gmshield_worker.backend.client import JobsApi, backend_httpx_args
 from gmshield_worker.lanes import ingestion, interactive
 from gmshield_worker.lanes.consumer import Lane
 from gmshield_worker.lanes.handlers import handlers_for
@@ -52,7 +52,12 @@ def consumer_name() -> str:
 def build_lanes(settings: Settings, trace_id: str) -> Lanes:
     """Both lanes on one Redis client and the backend's job routes. Connects nothing until started."""
     redis = connect(settings.redis)
-    api = JobsApi(settings.backend_url, settings.worker_credential, providers=settings.models.providers)
+    api = JobsApi(
+        settings.backend_url,
+        settings.worker_credential,
+        httpx_args=backend_httpx_args(settings),
+        providers=settings.models.providers,
+    )
     handlers = handlers_for(settings)
     consumer = consumer_name()
     stop = threading.Event()

@@ -9,13 +9,17 @@ import os
 import platform
 import socket
 import struct
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
+from gmshield_worker import main
 from gmshield_worker.ingestion import sandbox
+from gmshield_worker.settings import WORKER_CREDENTIAL, Settings
 
 PR_GET_DUMPABLE = 3
 
@@ -170,3 +174,78 @@ def test_the_environment_falls_back_to_a_plain_path() -> None:
 def test_a_socket_in_this_process_is_still_allowed() -> None:
     # The filter is only ever installed in the child: the worker itself keeps its network.
     socket.socket(socket.AF_INET, socket.SOCK_DGRAM).close()
+
+
+ENVIRONMENT_PROBE = """
+import json, os
+with open("environment.json", "w") as out:
+    json.dump(dict(os.environ), out)
+"""
+
+
+def test_a_secret_read_from_a_file_reaches_no_child(tmp_path: Path) -> None:
+    """F17 part A, through the worker's real start: `main.run` reads the credential from a file into its settings, and
+    at that point neither `os.environ`, nor a parsing child (the OCR runs as one), nor a child that inherits the whole
+    environment holds it."""
+    credential = "f17" * 20 + "beef"
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / WORKER_CREDENTIAL).write_text(credential + "\n", encoding="utf-8")
+    (secrets / "GMSHIELD_REDIS_PASSWORD").write_text("redis-password-from-a-file\n", encoding="utf-8")
+    (secrets / "GMSHIELD_QDRANT_API_KEY").write_text("qdrant-key-from-a-file\n", encoding="utf-8")
+    (secrets / "GMSHIELD_ANTHROPIC_API_KEY").write_text("anthropic-key-from-a-file\n", encoding="utf-8")
+    environment = {
+        "GMSHIELD_BACKEND_URL": "http://127.0.0.1:9",
+        "GMSHIELD_WORK_DIR": str(tmp_path / "work"),
+        "GMSHIELD_REDIS_HOST": "redis",
+        "GMSHIELD_REDIS_USERNAME": "worker",
+        "GMSHIELD_OLLAMA_URL": "http://ollama:11434",
+        "GMSHIELD_QDRANT_URL": "http://qdrant:6333",
+    }
+    folder = tmp_path / "step"
+    folder.mkdir()
+    (folder / "probe.py").write_text(ENVIRONMENT_PROBE, encoding="utf-8")
+    stop = threading.Event()
+    seen: dict[str, object] = {}
+
+    class NoLanes:
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+    def lanes(settings: Settings, _trace_id: str) -> NoLanes:
+        # Called by run() once the settings are loaded: look at every environment a child could get, then stop.
+        seen["credential"] = settings.worker_credential
+        seen["os.environ"] = dict(os.environ)
+        result = sandbox.run_child(folder / "probe.py", [], folder=folder, cancel=threading.Event())
+        assert result.returncode == 0
+        seen["sandboxed"] = json.loads((folder / "environment.json").read_text(encoding="utf-8"))
+        seen["inherited"] = json.loads(
+            subprocess.run(
+                [sys.executable, "-I", "-c", "import json, os; print(json.dumps(dict(os.environ)))"],
+                capture_output=True,
+                check=True,
+                text=True,
+            ).stdout
+        )
+        stop.set()
+        return NoLanes()
+
+    status = main.run(
+        environment,
+        stop,
+        health_file=tmp_path / "healthy",
+        lanes_factory=lanes,
+        non_dumpable=lambda: None,
+        secrets_dir=secrets,
+    )
+
+    assert status == 0
+    assert seen["credential"] == credential
+    for name in ("os.environ", "sandboxed", "inherited"):
+        child = seen[name]
+        assert isinstance(child, dict)
+        assert WORKER_CREDENTIAL not in child, name
+        assert not any("from-a-file" in str(value) or credential in str(value) for value in child.values()), name
