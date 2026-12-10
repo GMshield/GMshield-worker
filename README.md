@@ -55,6 +55,8 @@ lockfile and the production image:
 - **zlib1g**: the image installs trixie's current security update, unpinned because the security
   archive keeps only the newest version (on 2026-11-13, `1:1.3.dfsg+really1.3.1-1+deb13u1`, which
   fixes CVE-2026-76844 and CVE-2026-85091).
+- **glibc** (`libc6`, `libc-bin`): the same way, from 2026-12-10 (`2.41-12+deb13u6`, which fixes
+  CVE-2026-136270; the base image carries `2.41-12+deb13u4`).
 - Every other high or critical finding in the image is a Debian package with no fix released
   (Trivy status `affected`, `will_not_fix` or `fix_deferred`), including Tesseract 5.5.0 and
   libxml2; the pipeline's image gate counts only fixable findings.
