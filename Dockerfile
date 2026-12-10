@@ -60,7 +60,8 @@ LABEL org.opencontainers.image.title="gmshield-worker" \
 # version, and the current trixie security updates of zlib1g and libzstd1 (unpinned: the security
 # archive keeps only the newest; on 2026-11-13 zlib1g's fixed CVE-2026-76844 and CVE-2026-85091, and
 # on 2026-11-26 libzstd1 1.5.7+dfsg-1+deb13u1 fixed CVE-2026-124851; on 2026-12-04 OpenSSL 3.5.10-1~deb13u1
-# (libssl3t64, openssl, openssl-provider-legacy) fixed CVE-2026-107494 and CVE-2026-124709).
+# (libssl3t64, openssl, openssl-provider-legacy) fixed CVE-2026-107494 and CVE-2026-124709; on 2026-12-10 glibc
+# 2.41-12+deb13u6 (libc6, libc-bin) fixed CVE-2026-136270).
 # pip is not needed to run, and is only more to patch.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -69,6 +70,8 @@ RUN apt-get update \
         libssl3t64 \
         openssl \
         openssl-provider-legacy \
+        libc6 \
+        libc-bin \
         tesseract-ocr=5.5.0-1+b1 \
         libtesseract5=5.5.0-1+b1 \
         tesseract-ocr-por=1:4.1.0-2 \
