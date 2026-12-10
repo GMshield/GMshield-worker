@@ -48,6 +48,12 @@ the request (the `<question>` element only, never the draft or the record types;
 for null), else "Rascunho simulado" with the first record type key of the user turn (`<record-type key="…">`), or null
 when it lists none. `fake:refusal` and `fake:truncated` give no call and their stop, as for the records schema.
 
+Internal contract 1.34.0: when a turn's decision schema (`INTENT_TOOL`, as `lanes.turn.INTENT_TITLE` names it) is
+bound as structured output, the answer is one call of it: `{kind: "draft"}` when the request (the `<question>` element
+only, never the area or the last turn) holds a `fake:draft` line or opens with a word that asks for content
+(`_INTENT_REQUEST`: crie, escreva, gere, monte, create, write, generate, build, draft), else `{kind: "question"}`.
+`fake:refusal` and `fake:truncated` give no call and their stop, as for the other schemas.
+
 Story 7.3: when a draft's system message holds the fit rules (`FIT_MARKER`, the words that open them in
 `lanes.draft.DRAFT_PROMPT`) and the request (the `<question>` element) asks for loot or an encounter (`_FIT_REQUEST`: a
 word such as saque, tesouro, loot, treasure, encontro or encounter), the draft is fitted (`fit_text`): after its fields,
@@ -121,6 +127,9 @@ DRAFT_DEFAULT_NAME = "Rascunho simulado"
 _DRAFT_LINE = re.compile(r"fake:draft[ \t]+([a-z][a-z0-9_]{0,31})[ \t]+([^\s<][^\n<]{0,199})")
 _QUESTION = re.compile(r"<question>(.*?)</question>", re.DOTALL)
 _RECORD_TYPE = re.compile(r'<record-type key="([a-z][a-z0-9_]{0,31})">', re.ASCII)
+# Internal contract 1.34.0: a turn's decision schema, and the words that open a request for content.
+INTENT_TOOL = "turn_intent"
+_INTENT_REQUEST = re.compile(r"\s*(?:crie|criar|escreva|gere|monte|create|write|generate|build|draft)\b", re.IGNORECASE)
 # Story 4.4: the line that asks the fake for one proposal, which quotes the line itself (the same linear shape).
 PROPOSAL = "fake:proposal"
 _PROPOSAL_LINE = re.compile(r"fake:proposal[ \t]+(record_type|term)[ \t]+([^\s<][^\n<]{0,119})")
@@ -242,6 +251,16 @@ def fake_draft_proposal(text: str) -> dict[str, str | None]:
         return {"name": html.unescape(line.group(2).strip()), "recordType": None if kind == "none" else kind}
     first = _RECORD_TYPE.search(text)
     return {"name": DRAFT_DEFAULT_NAME, "recordType": first.group(1) if first is not None else None}
+
+
+def fake_intent(text: str) -> dict[str, str]:
+    """The fake's decision on a turn (internal contract 1.34.0), as the module says: `draft` for a request with a
+    `fake:draft` line or one that opens with a word asking for content, else `question`."""
+    # The request is the user turn's last `<question>`: the last turn's own comes before it, inside the delimiter.
+    requests = _QUESTION.findall(text)
+    asked = html.unescape(requests[-1]) if requests else ""
+    wanted = DRAFT_PROPOSAL in asked or _INTENT_REQUEST.match(asked) is not None
+    return {"kind": "draft" if wanted else "question"}
 
 
 def fake_conflicts(text: str) -> dict[str, Any]:
@@ -427,11 +446,12 @@ class FakeChatModel(BaseChatModel):
             yield from self._records(asked, response_id, words, anthropic=anthropic, digest=digest)
             return
 
-        # The one-call structured answers (Stories 5.3, 7.5, 7.6), each read from the user turn.
+        # The one-call structured answers (Stories 5.3, 7.5, 7.6, and a turn's decision), each read from the user turn.
         answers: dict[str, Callable[[str], Mapping[str, Any]]] = {
             BALANCE_TOOL: fake_balance,
             CONFLICTS_TOOL: fake_conflicts,
             PROPOSAL_TOOL: fake_draft_proposal,
+            INTENT_TOOL: fake_intent,
         }
         for tool, answer in answers.items():
             if tool in tools:
