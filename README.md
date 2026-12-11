@@ -1021,3 +1021,7 @@ pipeline's integration stage runs it on `develop` beside a throwaway Redis); the
 the last stage. The worker has
 no port (`port = 0`), so the pipeline skips staging and DAST, and a deploy is healthy when the
 container is still running after 20 s: the worker keeps retrying the backend rather than exiting.
+
+## License
+
+The code is under the MIT License: see [LICENSE](LICENSE). The SRD 5.2.1 excerpts in `tests/fixtures/retrieval/` stay under CC-BY-4.0: see their `ATTRIBUTION.txt`.
