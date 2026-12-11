@@ -55,6 +55,8 @@ lockfile and the production image:
 - **zlib1g**: the image installs trixie's current security update, unpinned because the security
   archive keeps only the newest version (on 2026-11-13, `1:1.3.dfsg+really1.3.1-1+deb13u1`, which
   fixes CVE-2026-76844 and CVE-2026-85091).
+- **glibc** (`libc6`, `libc-bin`): the same way, from 2026-12-10 (`2.41-12+deb13u6`, which fixes
+  CVE-2026-136270; the base image carries `2.41-12+deb13u4`).
 - Every other high or critical finding in the image is a Debian package with no fix released
   (Trivy status `affected`, `will_not_fix` or `fix_deferred`), including Tesseract 5.5.0 and
   libxml2; the pipeline's image gate counts only fixable findings.
@@ -405,6 +407,25 @@ lockfile and the production image:
   `[[tier:system]]`; the fake model answers the same way. Drafts follow the campaign version only, as before. An older
   backend sends neither field, so answers are as before and `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.20.0; deploy the
   backend, then this worker, then the frontend.
+- **A turn the worker decides on (`lanes/turn.py`, backend internal contract 1.34.0; no pipeline or recipe bump).** The
+  GM no longer chooses between asking and creating: a job of kind `conversation.turn` has a draft's input and `area`,
+  the part of the application the GM is in (`questions`, `stories`, `character-creation`, `monsters`, `encounters`). One
+  `structured_call` of the claim's model decides what the request is (`INTENT_MAX_TOKENS` 64,
+  `INTENT_TIMEOUT_SECONDS` 10; schema `turn_intent`: `kind`, `question` or `draft`; system message `INTENT_PROMPT`,
+  instructions only; the area's description, the conversation's last turn with the first 600 code points of its
+  answer, and the request in the user turn, as data). A call that is refused, truncated, unavailable, invalid or that
+  raises gives `question`. A question is then answered by the answer's handler, unchanged; a draft is written by
+  `AreaDraftJob`, the draft's handler whose system message ends with the area's rule (`AREA_RULES`: a creature in
+  Criação de Monstros, a character, class, ability or skill in Criação de Personagens, an encounter in Criação de
+  Encontros, a part of an adventure in Criação de Histórias, unless the request says otherwise). The outcome is the
+  decided handler's: `done` adds `kind` to its result (`{kind: "draft", proposal}`, `{kind: "question"}`; a stopped
+  draft reports `{kind: "draft"}`) and the decision's usage goes with it. The line `turn.decided` carries ids, the
+  area, the decision, a code, whether the fallback ran and timings, never the request. The fake model decides `draft`
+  for a request with a `fake:draft` line or one that opens with a word asking for content (crie, escreva, gere,
+  monte, create, write, generate, build, draft). An older backend never offers the kind, so
+  `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.20.0; deploy this worker first, then the backend, then the frontend: a
+  backend that records such turns needs a worker that knows the kind (an older one fails them with
+  `worker.unknown_kind`).
 - **The party's size and level (Story 7.1, backend internal contract 1.28.0; no pipeline or recipe bump).** A
   `question.answer` or `content.draft` input may carry `party: {size?, level?}`, the campaign's party frozen on the turn
   (`search.Party`: each a whole number of 1 or more, at least one, no other key; anything else is

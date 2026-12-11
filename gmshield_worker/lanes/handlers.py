@@ -27,7 +27,7 @@ from typing import Protocol
 from gmshield_worker.backend.client import ClaimedJob, JobsApi, Outcome, backend_httpx_args
 from gmshield_worker.backend.files import JobFiles
 from gmshield_worker.ingestion import step
-from gmshield_worker.lanes import answer, balance, conflict, draft, model_probe, probe, question, search
+from gmshield_worker.lanes import answer, balance, conflict, draft, model_probe, probe, question, search, turn
 from gmshield_worker.retrieval import indexing, store
 from gmshield_worker.retrieval.embedding import Embedder
 from gmshield_worker.settings import Settings
@@ -38,14 +38,15 @@ class Handler(Protocol):
 
 
 def handlers_for(settings: Settings) -> Mapping[str, Handler]:
-    """The handlers this worker runs: ingestion steps, the index, the answer, the draft, the library search, the rule
-    check and the balance check always,
+    """The handlers this worker runs: ingestion steps, the index, the answer, the draft, the turn the worker decides
+    on, the library search, the rule check and the balance check always,
     the probe, the question probe and the model probe in test mode only."""
     backend_tls = backend_httpx_args(settings)
     files = JobFiles(settings.backend_url, settings.worker_credential, httpx_args=backend_tls)
     stores = partial(store.passage_store, settings.index)
     embedder = Embedder(settings.index.ollama_url)
     reader = JobsApi(settings.backend_url, settings.worker_credential, httpx_args=backend_tls)
+    answers = answer.AnswerJob(reader, embedder, stores, settings.models)
     found: dict[str, Handler] = {
         step.KIND: step.IngestionStep(files, settings.work_dir, keys=settings.models),
         indexing.CHANGE: indexing.IndexChange(files, embedder, stores),
@@ -55,8 +56,9 @@ def handlers_for(settings: Settings) -> Mapping[str, Handler]:
         indexing.ARTIFACT_REMOVAL: indexing.IndexRemoval(stores),
         indexing.OWNER_REMOVAL: indexing.IndexOwnerRemoval(stores),
         indexing.COUNT: indexing.IndexCount(stores),
-        answer.KIND: answer.AnswerJob(reader, embedder, stores, settings.models),
+        answer.KIND: answers,
         draft.KIND: draft.DraftJob(reader, embedder, stores, settings.models),
+        turn.KIND: turn.TurnJob(answers),
         search.KIND: search.SearchJob(reader, embedder, stores),
         conflict.KIND: conflict.ConflictJob(reader, embedder, stores, settings.models),
         balance.KIND: balance.BalanceJob(reader, embedder, stores, settings.models),
