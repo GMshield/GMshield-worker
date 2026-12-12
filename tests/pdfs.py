@@ -7,6 +7,7 @@ upside down or blank) and PDFs of them, with or without a digital running header
 from __future__ import annotations
 
 import io
+import random
 from pathlib import Path
 from typing import Any
 
@@ -269,6 +270,65 @@ def large(path: Path, *, pages_count: int, image_bytes: int) -> Path:
         for offset in offsets:
             out.write(f"{offset:010d} 00000 n \n".encode("ascii"))
         out.write(f"trailer\n<< /Size {len(offsets) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode("ascii"))
+    return path
+
+
+def shared_resources(
+    path: Path,
+    page_count: int,
+    *,
+    image_bytes: int,
+    inherited: bool = False,
+    type3: bool = False,
+    borrowing: bool = False,
+) -> Path:
+    """`page_count` pages that share one resource dictionary holding every page's image and the fonts, as some
+    publishing tools write them. Each page draws only its own image (`IMAGE-0001`... at the start of its data), the
+    odd pages through a form XObject of their own (with `borrowing`, a form without resources that draws with its
+    page's), and its number as text (`PAGE-0001`...) in `/F1`; `/F2` is never used. With `inherited` the dictionary
+    sits on the page tree and the pages inherit it; otherwise every page points at it. With `type3`, the font `/T3`
+    is there too, unused, without resources of its own."""
+    pdf = Pdf.new()
+    font = pdf.make_indirect(Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica))
+    unused = pdf.make_indirect(Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Courier))
+    fonts = Dictionary(F1=font, F2=unused)
+    if type3:
+        fonts.T3 = pdf.make_indirect(
+            Dictionary(
+                Type=Name.Font, Subtype=Name.Type3, FontBBox=Array([0, 0, 1, 1]),
+                FontMatrix=Array([0.001, 0, 0, 0.001, 0, 0]), CharProcs=Dictionary(),
+                Encoding=Dictionary(Differences=Array([])), FirstChar=0, LastChar=0, Widths=Array([0]),
+            )
+        )  # fmt: skip
+    xobjects = Dictionary()
+    shared = pdf.make_indirect(Dictionary(Font=fonts, XObject=xobjects))
+    for number in range(1, page_count + 1):
+        marker = f"IMAGE-{number:04d}".encode("ascii")
+        data = marker + random.Random(number).randbytes(image_bytes - len(marker))  # noqa: S311 - test data only
+        image = pikepdf.Stream(pdf, data)
+        image.Type, image.Subtype = Name.XObject, Name.Image
+        image.Width, image.Height = 1, len(data)
+        image.ColorSpace, image.BitsPerComponent = Name.DeviceGray, 8
+        xobjects[f"/Im{number}"] = pdf.make_indirect(image)
+        drawing = f"q 100 0 0 100 50 50 cm /Im{number} Do Q"
+        if number % 2:
+            form = pikepdf.Stream(pdf, drawing.encode("ascii"))
+            form.Type, form.Subtype, form.BBox = Name.XObject, Name.Form, Array([0, 0, 200, 200])
+            if not borrowing:
+                form.Resources = Dictionary(XObject=Dictionary({f"/Im{number}": xobjects[f"/Im{number}"]}))
+            xobjects[f"/Fm{number}"] = pdf.make_indirect(form)
+            drawing = f"/Fm{number} Do"
+        pdf.add_blank_page(page_size=(200, 200))
+        page = pdf.pages[-1]
+        if inherited:
+            del page.obj["/Resources"]
+        else:
+            page.obj.Resources = shared
+        text = f"BT /F1 12 Tf 20 20 Td (PAGE-{number:04d}) Tj ET"
+        page.obj.Contents = pdf.make_indirect(pikepdf.Stream(pdf, f"{drawing} {text}".encode("ascii")))
+    if inherited:
+        pdf.Root.Pages.Resources = shared
+    pdf.save(path)
     return path
 
 
