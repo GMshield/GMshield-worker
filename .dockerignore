@@ -18,6 +18,7 @@ out
 .coverage
 coverage.xml
 *.md
+docs
 sonar-project.properties
 Dockerfile
 .dockerignore

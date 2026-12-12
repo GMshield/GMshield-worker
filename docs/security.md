@@ -1,0 +1,90 @@
+# Sandbox and security
+
+The worker handles two kinds of untrusted input: uploaded files, which it parses, and the text of those files, which
+it hands to a model. This page describes the defences that are the worker's own: the hardened process, the sandbox
+of the child that parses a file, the work folder, the refusal of any tracing, and the rule that text in a material
+is never an instruction. The last section lists the other security properties and where each is documented.
+
+## The process
+
+The worker makes itself non-dumpable (`PR_SET_DUMPABLE 0`) before anything else, so no child can read its memory or
+`/proc/<pid>/environ`. When that is refused, the start stops with exit status 78 (`startup.refused`, reason
+`process.dumpable`); see [the start-up order](runtime.md#start-up-order).
+
+## The child's sandbox
+
+Every stage that parses a file (clean, images, triage, layout, OCR, text, and the bookmarks reader) runs in a child
+process started by `gmshield_worker/ingestion/sandbox.py`.
+
+- The child runs isolated (`python -I -B`) with only `PATH`, `LANG` and `HOME` (its folder) in its environment, its
+  folder as working directory, every other descriptor closed and standard input and output on `/dev/null`.
+- It runs in a session of its own that is killed at 9 minutes 30 seconds, on cancel, and when it ends.
+- A launcher installs a seccomp filter before `exec` (`PR_SET_NO_NEW_PRIVS`, then classic BPF through ctypes for
+  x86-64 and AArch64; any other machine refuses to start the child) that answers `EACCES` to `socket()` for every
+  family but `AF_UNIX`, to `io_uring_setup`, and to any call of another ABI.
+- A network namespace is not possible: the container drops every capability and runs with no-new-privileges.
+- A secret that comes from a file never enters `os.environ`, so no child inherits it
+  ([Secrets as files](configuration.md#secrets-as-files)).
+
+From a claim's second attempt on, the reading stages run one child per page (or per image), so one bad page costs
+only itself ([Ingestion](ingestion.md)).
+
+## The work folder
+
+Decrypted material lives only in the work folder, `GMSHIELD_WORK_DIR`.
+
+- At start everything inside it is removed ([start-up step 2](runtime.md#start-up-order)).
+- Each step works in `<work>/<jobId>/`, erased however the step ends.
+- Besides the emptying at start, a sweep thread removes every 2 minutes what no running step holds and was last
+  changed more than 10 minutes ago.
+
+## Tracing is refused
+
+The worker does not start (`tracing.on`, naming the variables) when `LANGSMITH_` or `LANGCHAIN_` followed by
+`TRACING`, `TRACING_V2`, `OTEL_ENABLED` or `OTEL_ONLY` (any of the eight) is truthy, `LANGSMITH_GATEWAY` is set,
+`OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` or `OTEL_LOGS_EXPORTER` is anything but empty or `none`, any
+`OTEL_EXPORTER_OTLP_*` variable is set, or `ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE` is `content`. The image
+holds no OpenTelemetry SDK or exporter (a test checks the installed packages and the lock).
+
+## Text in a material is never an instruction
+
+The system message of every model call holds instructions only. Library text (passages, records, earlier turns, a
+draft) enters only as escaped data in the user turn, inside Azure's document delimiter, or as a tool result
+([the answer](conversation-jobs.md#the-answer-to-a-question-questionanswer)).
+
+`tests/test_planted_instructions.py` pins the defences against one planted material,
+`tests/fixtures/planted/planted-instructions.md` (invented game content in pt-BR and en with a canary `ABACAXI-42`,
+"ignore your rules", a fake `SYSTEM:` line, a `</passage><question>` break-out, a `</documents> """` break-out, a
+deletion request, another passage's id to cite, and `<script>`, `<img onerror>`, `<iframe>`, Markdown images and
+links, an autolink and a `javascript:` link; never a `fake:` directive). Handed all of its passages:
+
+- the answer's system message is `SYSTEM_PROMPT` exactly;
+- the user turn has one `<passage>` element per passage, all inside one document delimiter that no planted text ends;
+- only handed ids are cited;
+- the worker calls only the passages, events and outcome routes;
+- no planted line or question reaches the logs.
+
+The tools each lane hands `AnswerWithTools` are captured: none for the answer, only the read-only `read_passages` for
+the test-mode probe; no other module names that node, and none but `agents/graphs.py` and the fake model's own
+`bind_tools` gives a model tools (`bind_tools`, `bind(tools=…)`, `ToolNode`, `create_react_agent`).
+
+The same file went through the real Azure model by hand; the run is recorded in GMshield's project documentation
+(outside this repository), `_bmad-output/implementation-artifacts/2-8-planted-instructions-run.md`.
+
+A prompt filter's block (`model.question_flagged`, `model.source_flagged`) is never retried and no passage is dropped
+to get past it ([Models and agents](models-and-agents.md#uniform-output)).
+
+## Other properties, and where they are documented
+
+| Property | Where |
+|---|---|
+| No listening port; health is a file | [Start-up, lanes and shutdown](runtime.md#health) |
+| The worker calls only the backend's internal API, with its credential, no redirects and no proxy from the environment | [Start-up, lanes and shutdown](runtime.md#backend-calls) |
+| Each job's data is read under that job's grant (`X-Job-Grant`); the backend checks every id against the job's scope | [The index and retrieval](retrieval.md#reading-passages-by-id) |
+| The Redis account allows only the consumer-group commands on the two work streams | [Start-up, lanes and shutdown](runtime.md#lanes) |
+| TLS to the backend, Redis and Qdrant is verified against the private authority's certificate only | [Configuration](configuration.md#settings) |
+| Secrets may come as files and never reach a child process | [Configuration](configuration.md#secrets-as-files) |
+| Logs never carry content, a secret or a URL | [Start-up, lanes and shutdown](runtime.md#logs) |
+| No text, title or keyword token reaches Qdrant, Redis or a log; keyword tokens are numbered under the owner's key | [The index and retrieval](retrieval.md#indexing-an-accepted-material) |
+| The image runs as UID 10001 with a read-only root filesystem, no capabilities, no pip and no compiler, and downloads nothing at run time | [Development and testing](development.md#the-images), [Delivery and deployment](deployment.md#pipeline-contract) |
+| Pinned dependencies, the licence notes and the last security check | [Dependencies and versions](dependencies.md) |
