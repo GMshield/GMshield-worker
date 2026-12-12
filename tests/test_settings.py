@@ -25,6 +25,7 @@ from gmshield_worker.settings import (
     REDIS_PORT,
     REDIS_TLS,
     REDIS_USERNAME,
+    SEARCH_QUERY_REWRITE,
     TEST_MODE_BACKEND_URL,
     TEST_MODE_OLLAMA_URL,
     TEST_MODE_QDRANT_URL,
@@ -219,6 +220,18 @@ def test_invalid_values_are_refused_by_name_never_by_value(name: str, value: str
     assert refused.value.reason == "setting.invalid"
     assert refused.value.settings == [name]
     assert value not in str(refused.value)
+
+
+def test_the_search_query_rewrite_is_on_unless_set_to_false_and_any_other_value_is_refused() -> None:
+    assert check_settings(COMPLETE).search_query_rewrite
+    assert check_settings({**COMPLETE, SEARCH_QUERY_REWRITE: "true"}).search_query_rewrite
+    assert not check_settings({**COMPLETE, SEARCH_QUERY_REWRITE: "false"}).search_query_rewrite
+    assert not check_settings({MODE: "test", SEARCH_QUERY_REWRITE: "false"}).search_query_rewrite
+    for value in ("no", "0", "off", "False"):
+        with pytest.raises(SettingsRefused) as refused:
+            check_settings({**COMPLETE, SEARCH_QUERY_REWRITE: value})
+        assert refused.value.reason == "setting.invalid"
+        assert refused.value.settings == [SEARCH_QUERY_REWRITE]
 
 
 def test_the_interactive_capacity_is_configurable() -> None:

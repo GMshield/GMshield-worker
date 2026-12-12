@@ -71,6 +71,11 @@ the test-mode probe; no other module names that node, and none but `agents/graph
 The same file went through the real Azure model by hand; the run is recorded in GMshield's project documentation
 (outside this repository), `_bmad-output/implementation-artifacts/2-8-planted-instructions-run.md`.
 
+The standalone search query's call (`lanes/standalone.py`) reads the earlier turns the same way: its system message is
+`REWRITE_PROMPT` exactly, and the planted text as earlier turns, with a break-out that asks for another query, stays
+escaped data inside one delimiter, each turn cut short. Its answer is trusted in nothing: it can only become the text
+that is searched, within the job's scope and grant as any question, never a prompt's instruction, a citation or a line.
+
 A prompt filter's block (`model.question_flagged`, `model.source_flagged`) is never retried and no passage is dropped
 to get past it ([Models and agents](models-and-agents.md#uniform-output)).
 

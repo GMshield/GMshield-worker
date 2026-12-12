@@ -91,6 +91,14 @@ first candidate of the proposal's own name (case and spacing aside), else that `
 sentence of the action (`ADVICE_REASONS`) in the language the task line ends with (`(en).`, else pt-BR).
 `fake:refusal`, `fake:truncated` and `fake:outage` work as for the rule check.
 
+The standalone search query: when its schema (`QUERY_TOOL`, as `lanes.standalone.QUERY_TITLE` names it) is bound as
+structured output, the answer is one call of it (`fake_query`), read from the question (the `<question>` element only,
+never an earlier turn): `{standalone: false, query}` with the rest of a `fake:search <query>` line (`SEARCH`) of the
+question, else `{standalone: true, query: ""}`, so a question is searched as written unless it asks otherwise and no
+recorded flow moves. A question that holds `fake:search-refusal` (`SEARCH_REFUSAL`) gets the provider's refusal stop
+for this call only (the answer that follows is written as usual), which proves the fallback; `fake:refusal`,
+`fake:truncated` and `fake:outage` work as for the other schemas.
+
 Story 3.10: the earlier turns of a conversation (`<earlier-turn>` elements, as `lanes.answer.user_turn` writes them) are
 left out before anything is read from a user turn, so a directive or an id in an earlier question or answer neither
 changes the answer nor is cited: directives and cited ids come from the question and the passages only.
@@ -209,6 +217,12 @@ ADVICE_REASONS = {
         "reject": "Simulated suggestion: the proposal is not a useful type or term.",
     },
 }
+# The standalone search query's structured output (`lanes.standalone`), the line of the question that sets its answer
+# (the same linear shape as a record's line) and the directive that refuses this call alone.
+QUERY_TOOL = "search_query"
+SEARCH = "fake:search"
+SEARCH_REFUSAL = "fake:search-refusal"
+_SEARCH_LINE = re.compile(r"fake:search[ \t]+([^\s<][^\n<]{0,499})")
 # Story 3.10: an earlier turn of the conversation, as `lanes.answer.user_turn` writes it (its text escaped inside).
 _EARLIER_OPEN = "<earlier-turn>"
 _EARLIER_CLOSE = "</earlier-turn>"
@@ -291,6 +305,17 @@ def fake_intent(text: str) -> dict[str, str]:
     asked = html.unescape(requests[-1]) if requests else ""
     wanted = DRAFT_PROPOSAL in asked or _INTENT_REQUEST.match(asked) is not None
     return {"kind": "draft" if wanted else "question"}
+
+
+def fake_query(text: str) -> dict[str, Any]:
+    """The fake's standalone search query, as the module says: the rest of the question's `fake:search` line as the
+    query, else the question as standing alone."""
+    # The question is the user turn's last `<question>`; the earlier turns were cut out before `text` was read.
+    requests = _QUESTION.findall(text)
+    line = _SEARCH_LINE.search(requests[-1]) if requests else None
+    if line is None:
+        return {"standalone": True, "query": ""}
+    return {"standalone": False, "query": html.unescape(line.group(1).strip())}
 
 
 def fake_conflicts(text: str) -> dict[str, Any]:
@@ -508,19 +533,22 @@ class FakeChatModel(BaseChatModel):
             yield from self._records(asked, response_id, words, anthropic=anthropic, digest=digest)
             return
 
-        # The one-call structured answers (Stories 5.3, 7.5, 7.6, a turn's decision and a proposal's advice), each read
-        # from the user turn.
+        # The one-call structured answers (Stories 5.3, 7.5, 7.6, a turn's decision, a proposal's advice and the
+        # standalone search query), each read from the user turn.
         answers: dict[str, Callable[[str], Mapping[str, Any]]] = {
             ADVICE_TOOL: fake_advice,
             BALANCE_TOOL: fake_balance,
             CONFLICTS_TOOL: fake_conflicts,
             PROPOSAL_TOOL: fake_draft_proposal,
             INTENT_TOOL: fake_intent,
+            QUERY_TOOL: fake_query,
         }
         for tool, answer in answers.items():
             if tool in tools:
+                # `fake:search-refusal` refuses the standalone query's call alone.
+                stops = f"{asked} {REFUSAL}" if tool == QUERY_TOOL and SEARCH_REFUSAL in asked else asked
                 yield from self._structured(
-                    tool, answer(asked), asked, response_id, words, anthropic=anthropic, digest=digest
+                    tool, answer(asked), stops, response_id, words, anthropic=anthropic, digest=digest
                 )
                 return
 
