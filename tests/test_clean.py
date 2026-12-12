@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 import pikepdf
+import pytest
 
 from gmshield_worker.ingestion import clean, sandbox
 from tests import pdfs
@@ -131,6 +132,57 @@ def test_pages_are_split_into_batches_of_twenty_that_hold_only_their_own_pages(t
     with pikepdf.Pdf.open(tmp_path / "out" / "original.pdf") as original:
         assert len(original.pages) == 45
         assert links(original.pages[0]) == ["GoTo"]
+
+
+@pytest.mark.parametrize("inherited", [False, True], ids=["page-resources", "page-tree-resources"])
+def test_a_batch_keeps_only_its_own_pages_images_from_shared_resources(tmp_path: Path, inherited: bool) -> None:
+    source = pdfs.shared_resources(tmp_path / "shared.pdf", 45, image_bytes=20_000, inherited=inherited)
+
+    assert run_clean(source, tmp_path / "out") == 0
+
+    original = (tmp_path / "out" / "original.pdf").stat().st_size
+    for name, first, last in (("batch-00001.pdf", 1, 20), ("batch-00021.pdf", 21, 40), ("batch-00041.pdf", 41, 45)):
+        path = tmp_path / "out" / name
+        content = pdfs.everything(path)
+        for number in range(1, 46):
+            own = first <= number <= last
+            assert (f"IMAGE-{number:04d}".encode() in content) == own, (name, number)
+            assert (f"PAGE-{number:04d}".encode() in content) == own, (name, number)
+        # About its share of the pages' images, never the whole book's: 20 of 45 pages is 44 %, 5 of 45 is 11 %.
+        assert path.stat().st_size < original * ((last - first + 1) / 45 + 0.05), (name, path.stat().st_size)
+        with pikepdf.Pdf.open(path) as pdf:
+            for index, page in enumerate(pdf.pages):
+                number = first + index
+                names = set(page.resources.XObject.keys())
+                assert names == ({f"/Fm{number}"} if number % 2 else {f"/Im{number}"}), (name, number, names)
+                assert set(page.resources.Font.keys()) == {"/F1"}, (name, number)
+
+
+def test_a_form_that_draws_with_its_pages_resources_keeps_its_image(tmp_path: Path) -> None:
+    # A form without resources of its own (PDF 1.1) draws with its page's: qpdf then keeps that page's resources.
+    source = pdfs.shared_resources(tmp_path / "borrowing.pdf", 25, image_bytes=2_000, borrowing=True)
+
+    assert run_clean(source, tmp_path / "out") == 0
+
+    with pikepdf.Pdf.open(tmp_path / "out" / "batch-00021.pdf") as pdf:
+        for index, page in enumerate(pdf.pages):
+            number = 21 + index
+            names = set(page.resources.XObject.keys())
+            assert f"/Im{number}" in names, (number, names)
+            if number % 2:
+                assert f"/Fm{number}" in names, (number, names)
+
+
+def test_a_file_with_a_type3_font_that_borrows_its_pages_resources_keeps_them_whole(tmp_path: Path) -> None:
+    # qpdf does not read Type3 glyphs: one drawing an image named only in its page's resources would lose it.
+    source = pdfs.shared_resources(tmp_path / "type3.pdf", 25, image_bytes=2_000, type3=True)
+
+    assert run_clean(source, tmp_path / "out") == 0
+
+    with pikepdf.Pdf.open(tmp_path / "out" / "batch-00021.pdf") as pdf:
+        for page in pdf.pages:
+            assert set(page.resources.Font.keys()) == {"/F1", "/F2", "/T3"}
+            assert len(page.resources.XObject.keys()) > 25
 
 
 def test_the_child_cleans_in_the_sandbox_and_writes_only_under_its_folder(tmp_path: Path) -> None:
