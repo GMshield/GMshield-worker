@@ -110,6 +110,7 @@ id against the job's scope. Details: [docs/retrieval.md](docs/retrieval.md).
 | `library.search` | the passages and records that match a search, with no model call |
 | `rule.check` | the rules in play that a new rule disagrees with |
 | `balance.check` | how a piece of content compares with content of the same level |
+| `proposal.advice` | a suggestion to rename, merge or reject a proposed record type or term whose name is taken |
 
 When sources disagree, the campaign's version leads. The model's own knowledge is used only when the GM turns it on,
 and is marked as such. Details: [docs/conversation-jobs.md](docs/conversation-jobs.md).
@@ -191,7 +192,7 @@ Details: [docs/security.md](docs/security.md).
 | [docs/runtime.md](docs/runtime.md) | the start-up order, the contract check, health, logs, the lanes and the claim cycle, the handlers by job kind, shutdown |
 | [docs/ingestion.md](docs/ingestion.md) | every ingestion stage in detail: clean, photos, triage, layout, OCR, text, passages, page views, records and proposals, with limits and failure codes |
 | [docs/retrieval.md](docs/retrieval.md) | the index (embedding, keyword vector, the Qdrant collection, the index recipe), the index jobs, the search, the pending fallback, term resolution and the library search |
-| [docs/conversation-jobs.md](docs/conversation-jobs.md) | the answer, drafts, the turn the worker decides on, the party, overrides, the rule check and the balance check |
+| [docs/conversation-jobs.md](docs/conversation-jobs.md) | the answer, drafts, the turn the worker decides on, the party, overrides, the rule check, the balance check and a proposal's advice |
 | [docs/models-and-agents.md](docs/models-and-agents.md) | the providers and the claim's model, the chat models, the uniform output and failure codes, the agents, the fake model and the recorded streams |
 | [docs/backend-contract.md](docs/backend-contract.md) | the generated client, refreshing `contracts/internal.json`, the minimum contract version, which backend version each feature needs, deploy order |
 | [docs/configuration.md](docs/configuration.md) | every setting with its default and checks, test mode, secrets as files |

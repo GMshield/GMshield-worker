@@ -79,6 +79,7 @@ each is simply absent until the backend reaches the version named.
 | 1.30.0 | `balance.check` | [conversation jobs](conversation-jobs.md#checking-contents-balance-balancecheck) |
 | 1.31.0 | `index.owner_removal` | [retrieval](retrieval.md#removing-a-deleted-accounts-points) |
 | 1.34.0 | `conversation.turn` | [conversation jobs](conversation-jobs.md#a-turn-the-worker-decides-on-conversationturn) |
+| 1.35.0 | `proposal.advice` | [conversation jobs](conversation-jobs.md#advice-on-a-proposal-whose-name-is-taken-proposaladvice) |
 
 ## Deploy order
 

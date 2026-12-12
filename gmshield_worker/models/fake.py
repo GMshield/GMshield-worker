@@ -82,6 +82,15 @@ through `_DATA_BLOCK`) whose text holds `fake:same` (`SAME`), in the order given
 `BALANCE_VALUES` (one above, one within); otherwise there is no level, no id and no value. `fake:refusal`,
 `fake:truncated` and `fake:outage` work as for the rule check.
 
+Internal contract 1.35.0: when a proposal advice's schema (`ADVICE_TOOL`, as `lanes.advice.ADVICE_TITLE` names it) is
+bound as structured output, the answer is one call of it (`fake_advice`), read from the user turn's `<proposal …>` and
+`<candidate id="…">` elements: `reject` when the proposal holds `fake:reject` (`ADVICE_REJECT`); `rename` to the
+proposal's name followed by `ADVICE_SUFFIX` when it holds `fake:rename` (`ADVICE_RENAME`); `merge` into the first
+candidate when it holds `fake:merge` (`ADVICE_MERGE`) and there is a candidate; with no directive, `merge` into the
+first candidate of the proposal's own name (case and spacing aside), else that `rename`. The reason is the fixed
+sentence of the action (`ADVICE_REASONS`) in the language the task line ends with (`(en).`, else pt-BR).
+`fake:refusal`, `fake:truncated` and `fake:outage` work as for the rule check.
+
 Story 3.10: the earlier turns of a conversation (`<earlier-turn>` elements, as `lanes.answer.user_turn` writes them) are
 left out before anything is read from a user turn, so a directive or an id in an earlier question or answer neither
 changes the answer nor is cited: directives and cited ids come from the question and the passages only.
@@ -179,6 +188,27 @@ BALANCE_VALUES = (
     {"name": "Custo", "verdict": "within", "explanation": "Dentro do que os registros do mesmo nível cobram."},
 )
 _CHECKED = re.compile(r"<checked [^>]*>(.*?)</checked>", re.DOTALL)
+# Internal contract 1.35.0: a proposal advice's structured output, the directives of a proposal block, what a renamed
+# proposal's name ends with, a candidate's block (`lanes.advice.candidate_block`) and each action's fixed reason.
+ADVICE_TOOL = "proposal_advice"
+ADVICE_REJECT = "fake:reject"
+ADVICE_RENAME = "fake:rename"
+ADVICE_MERGE = "fake:merge"
+ADVICE_SUFFIX = " (2)"
+ADVICE_NAME_MAX = 120
+_CANDIDATE = re.compile(r'<candidate id="([0-9a-fA-F-]{36})"><name>(.*?)</name>', re.DOTALL)
+ADVICE_REASONS = {
+    "pt-BR": {
+        "rename": "Sugestão simulada: é outra coisa com o mesmo nome, então um nome próprio resolve.",
+        "merge": "Sugestão simulada: a proposta nomeia a mesma coisa que já existe.",
+        "reject": "Sugestão simulada: a proposta não é um tipo nem um termo útil.",
+    },
+    "en": {
+        "rename": "Simulated suggestion: it is a different thing with the same name, so a name of its own settles it.",
+        "merge": "Simulated suggestion: the proposal names the same thing that already exists.",
+        "reject": "Simulated suggestion: the proposal is not a useful type or term.",
+    },
+}
 # Story 3.10: an earlier turn of the conversation, as `lanes.answer.user_turn` writes it (its text escaped inside).
 _EARLIER_OPEN = "<earlier-turn>"
 _EARLIER_CLOSE = "</earlier-turn>"
@@ -279,6 +309,38 @@ def fake_balance(text: str) -> dict[str, Any]:
         return {"level": None, "comparableIds": [], "values": []}
     ids = dict.fromkeys(record_id for record_id, body in _DATA_BLOCK.findall(text) if SAME in body)
     return {"level": FAKE_LEVEL, "comparableIds": list(ids), "values": [dict(value) for value in BALANCE_VALUES]}
+
+
+def _between(text: str, opened: str, closed: str) -> str:
+    """What `text` holds between its first `opened` and the first `closed` after it; nothing without both."""
+    start = text.find(opened)
+    end = text.find(closed, start + len(opened)) if start != -1 else -1
+    return text[start + len(opened) : end] if end != -1 else ""
+
+
+def _folded(name: str) -> str:
+    """A name with case and spacing aside."""
+    return " ".join(html.unescape(name).split()).casefold()
+
+
+def fake_advice(text: str) -> dict[str, Any]:
+    """The fake's proposal advice (internal contract 1.35.0), as the module says: a directive of the proposal block
+    decides, else a candidate of the proposal's own name is merged into, else the proposal is renamed."""
+    proposal = _between(text, "<proposal ", "</proposal>")
+    name = " ".join(html.unescape(_between(proposal, "<name>", "</name>")).split())
+    candidates = _CANDIDATE.findall(text)
+    reasons = ADVICE_REASONS["en" if text.rstrip().endswith("(en).") else "pt-BR"]
+    target: str | None = None
+    if ADVICE_REJECT in proposal:
+        return {"action": "reject", "name": None, "targetId": None, "reason": reasons["reject"]}
+    if ADVICE_MERGE in proposal and candidates:
+        target = candidates[0][0]
+    elif ADVICE_RENAME not in proposal:
+        target = next((one for one, other in candidates if _folded(other) == name.casefold()), None)
+    if target is not None:
+        return {"action": "merge", "name": None, "targetId": target, "reason": reasons["merge"]}
+    renamed = name[: ADVICE_NAME_MAX - len(ADVICE_SUFFIX)].strip() + ADVICE_SUFFIX
+    return {"action": "rename", "name": renamed, "targetId": None, "reason": reasons["rename"]}
 
 
 def answer_text(
@@ -446,8 +508,10 @@ class FakeChatModel(BaseChatModel):
             yield from self._records(asked, response_id, words, anthropic=anthropic, digest=digest)
             return
 
-        # The one-call structured answers (Stories 5.3, 7.5, 7.6, and a turn's decision), each read from the user turn.
+        # The one-call structured answers (Stories 5.3, 7.5, 7.6, a turn's decision and a proposal's advice), each read
+        # from the user turn.
         answers: dict[str, Callable[[str], Mapping[str, Any]]] = {
+            ADVICE_TOOL: fake_advice,
             BALANCE_TOOL: fake_balance,
             CONFLICTS_TOOL: fake_conflicts,
             PROPOSAL_TOOL: fake_draft_proposal,

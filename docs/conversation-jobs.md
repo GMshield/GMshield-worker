@@ -1,9 +1,9 @@
 # Conversation and creation jobs
 
 The interactive lane runs the jobs a GM waits for: the cited answer to a question, a draft of new content, the turn
-that decides between the two, and the rule and balance checks. All of them search the GM's library first
-([The index and retrieval](retrieval.md)) and call the model the backend chose
-([Models and agents](models-and-agents.md)). This page describes each job's input, prompt structure, events, result
+that decides between the two, the rule and balance checks, and the advice on a proposal whose name is taken. All of
+them but the advice search the GM's library first ([The index and retrieval](retrieval.md)), and all call the model
+the backend chose ([Models and agents](models-and-agents.md)). This page describes each job's input, prompt structure, events, result
 and failure codes. The code is in `gmshield_worker/lanes/`.
 
 ## The answer to a question (`question.answer`)
@@ -251,3 +251,49 @@ scale or range, and whether there are enough records for a verdict is the backen
 The fake model answers the level `nível falso` when the checked content holds `fake:level`, each record block holding
 `fake:same` as comparable, and two fixed values (one above, one within); otherwise no level.
 `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.20.0. Deploy order: backend, worker, frontend.
+
+## Advice on a proposal whose name is taken (`proposal.advice`)
+
+Only a backend at contract 1.35.0 creates the kind: when a GM approves every pending proposal at once, each proposal
+refused because its name is taken gets one advice job, and the backend only shows the suggestion. The kind is
+registered in every mode (`lanes/advice.py`), on the interactive lane. It searches nothing and reads no passage and
+no record: everything comes in the claim's input (`advice_input`; else `model.input_invalid`, no retry, as a claim
+without a model):
+
+| Field | Holds |
+|---|---|
+| `language` | `pt-BR` or `en`: the language of the reason |
+| `proposal` | `{kind: record_type \| term, name, definition or null, examples: quotes}` |
+| `taken` | `{kind: record_type \| term \| alias \| core, name, definition or null}`, what holds the name; null when it can no longer be found |
+| `candidates` | at most 100 of `{id, name, definition or null}`: what the proposal may be merged into; may be empty |
+
+A key the worker does not know is ignored. A name has 1 to 500 code points; a definition is cut to 2,000, an example
+to 500, and at most 10 examples are read (an example may also be an object with a `quote`).
+
+One strict structured call (`advice_schema`, title `proposal_advice`: `action`, `name` a string or null, `targetId`
+an enum of the candidates' ids or null, `reason`; with no candidate the schema has no `merge`), with
+`ADVICE_MAX_TOKENS` 2,048 and `ADVICE_TIMEOUT_SECONDS` 60. The system message is `ADVICE_PROMPT`, instructions only:
+merge when the proposal names the same thing as a candidate; rename when it is a different thing that merely shares
+the name, with a name taken from the proposal's own definition and examples; reject when it is not a useful type or
+term. The user turn holds the proposal, what holds the name and the candidates as escaped data inside the document
+delimiter (`<proposal kind="…">`, `<taken kind="…">`, `<candidate id="…">`), then a fixed task line that names the
+language (`TASKS`).
+
+The answer is checked before it is reported (`checked_advice`):
+
+- `rename`: `name`, made one line, has 1 to 120 code points and differs, case and spacing aside, from the proposal's
+  name, from the name taken and from every candidate's name;
+- `merge`: `targetId` is the id of one of the candidates, exactly as given;
+- `reason`: made one line and cut to 300 code points, not blank.
+
+The result is `{action, reason}` with `name` for a rename only and `targetId` for a merge only, with the call's
+usage. An answer that fails the check ends the job as `model.output_invalid` (no retry), as an answer that does not
+parse; `model.unavailable` is retried; a refusal, a truncation or an error of the call ends the job, as a rule
+check's. Lines (`advice.started`, `advice.done`, `advice.failed`) carry ids, counts, the action and codes, never a
+name, a definition, an example or the reason.
+
+The fake model merges into the first candidate of the proposal's own name (case and spacing aside), else renames to
+the proposal's name followed by ` (2)`; a proposal that holds `fake:reject` is rejected, one that holds `fake:rename`
+renamed, one that holds `fake:merge` merged into the first candidate when there is one. Its reason is a fixed
+sentence in the input's language. `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.20.0. Deploy order: worker, backend,
+frontend.

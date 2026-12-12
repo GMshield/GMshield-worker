@@ -876,6 +876,24 @@ def balance_result_valid(state: StandIn, job: StandInJob, result: object) -> boo
     )
 
 
+def advice_result_valid(job: StandInJob, result: object) -> bool:
+    """The backend's rules for a done `proposal.advice` (internal contract 1.35.0): `action` rename, merge or reject;
+    `name` for a rename only, 1 to 120 code points once trimmed, on one line; `targetId` for a merge only, the id of
+    one of the input's candidates; `reason` one line of 1 to 300 code points; no other key."""
+    if not isinstance(result, dict) or not _one_line(result.get("reason"), 300):
+        return False
+    action = result.get("action")
+    expected = {"rename": {"name"}, "merge": {"targetId"}, "reject": set()}.get(str(action))
+    if expected is None or set(result) != {"action", "reason"} | expected:
+        return False
+    if action == "rename":
+        return _one_line(result["name"], 120)
+    if action == "merge":
+        candidates = job.input.get("candidates") or []
+        return result["targetId"] in [item.get("id") for item in candidates if isinstance(item, dict)]
+    return True
+
+
 def index_result_valid(result: object) -> bool:
     """The backend's rule for a done `index.change` (`IndexChanges.completed`): the recipe it was indexed with."""
     return (
@@ -933,6 +951,7 @@ def _outcome(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
         "content.draft": lambda: draft_result_valid(result),
         "rule.check": lambda: conflict_result_valid(state, job, result),
         "balance.check": lambda: balance_result_valid(state, job, result),
+        "proposal.advice": lambda: advice_result_valid(job, result),
     }
     if done and job.kind in checks and not checks[job.kind]():
         return problem(400, "job.result_invalid")
