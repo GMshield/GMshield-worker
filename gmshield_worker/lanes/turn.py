@@ -20,7 +20,9 @@ question or a request for content. The worker decides, then does what the decide
    unless the request says otherwise), runs it, unchanged otherwise (the guidance pass, the proposal).
 5. The outcome is the decided handler's, with the decision's usage before its own. A `done` outcome's result carries
    `kind`, the decision, beside what the handler reported (a draft's `proposal`); a stopped draft reports `kind` too. A
-   failed outcome carries no result.
+   failed outcome carries no result. The decision reads the GM's own request and the last turn; the decided
+   handler then searches with the request's standalone query when the input has earlier turns (`lanes.standalone`),
+   whose usage follows the decision's.
 
 Lines (`turn.decided`) carry ids, the area, the decision, a code, whether the fallback ran and timings, never the
 request.
@@ -194,6 +196,7 @@ class TurnJob:
                 self.answer.keys,
                 self.answer.interval,
                 self.answer.max_events,
+                self.answer.rewrite,
                 area_rule=AREA_RULES.get(area or "", ""),
             )
         else:

@@ -7,7 +7,10 @@ that are not indexed yet (their index change has not ended, or it failed; the ba
 each tier), and `tokenKey` Base64 of the owner's 32-byte token key. From internal contract 1.16.0 (Story 3.10) it may
 carry `history: [{question, answer}]`, the conversation's earlier turns oldest first (at most `MAX_HISTORY`, each answer
 at most `MAX_HISTORY_ANSWER` code points): checked here and handed to the model as data only (`lanes.answer`); the
-search below never reads it.
+search below never reads it. What it reads is `QuestionInput.question`: for a question with earlier turns, an answer
+and a draft put the question's standalone query there for the search alone (`lanes.standalone`: a model's rewrite of
+a follow-up, which may hold the names the earlier turns use; the term resolution of step 7 is still the backend's,
+over the turn's own question).
 
 1. When no tier has a source, nothing is asked of Ollama, Qdrant or the backend: the list is empty.
 2. The question is embedded with the indexing model under embeddinggemma's query prompt (`Embedder.embed_query`), and
@@ -241,8 +244,9 @@ class TierScope:
 
 @dataclass(frozen=True)
 class EarlierTurn:
-    """An earlier turn of the question's conversation (Story 3.10): data for the model only, never searched with and
-    never a source. Its question and answer are never printed."""
+    """An earlier turn of the question's conversation (Story 3.10): data for the model only, never a source, and
+    searched with only through the standalone query a model may write from it (`lanes.standalone`). Its question and
+    answer are never printed."""
 
     question: str = field(repr=False)
     answer: str = field(repr=False)

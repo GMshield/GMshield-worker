@@ -64,7 +64,10 @@ The fake model (`models/fake.py`) is used in test mode. It is a LangChain chat m
 (Chat Completions chunks for `azure-openai` and `openai`, Anthropic chunks for `anthropic`), deterministic,
 streamed in small chunks so markers split, citing the passage ids it was given. Directives in the user turn:
 `fake:refusal`, `fake:outage`, `fake:truncated` (one `ModelFailed` each) and `fake:tool` (it calls
-`read_passages` with the user turn's ids, then cites the results).
+`read_passages` with the user turn's ids, then cites the results). For the
+[standalone search query](conversation-jobs.md#the-standalone-search-query) it answers that the question stands
+alone, unless the question holds a `fake:search <query>` line (that query) or `fake:search-refusal` (a refusal of
+that call alone).
 
 ## `test.model`
 

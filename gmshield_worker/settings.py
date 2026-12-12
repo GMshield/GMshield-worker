@@ -19,6 +19,9 @@
   encrypted volume).
 - `GMSHIELD_INTERACTIVE_CAPACITY` is optional: how many interactive jobs run at once (default 2,
   1 to 16). The ingestion lane runs one job at a time.
+- `GMSHIELD_SEARCH_QUERY_REWRITE` is optional, in both modes: `true` (default) or `false`. On, a question with
+  earlier turns is searched with its standalone query, one small model call before the search (`lanes.standalone`);
+  off, every question is searched as written. Any other value is `setting.invalid`.
 - `GMSHIELD_HEALTH_FILE` (read in `health.py`) is for tests that run the worker outside the image.
 - Story 2.1, the index: `GMSHIELD_OLLAMA_URL` (embeddinggemma through Ollama, http or https without
   credentials), `GMSHIELD_QDRANT_URL` and the secret `GMSHIELD_QDRANT_API_KEY` are required outside
@@ -75,6 +78,7 @@ REDIS_USERNAME = "GMSHIELD_REDIS_USERNAME"
 REDIS_PASSWORD = "GMSHIELD_REDIS_PASSWORD"  # noqa: S105 - the setting's name, not a value
 REDIS_TLS = "GMSHIELD_REDIS_TLS"
 INTERACTIVE_CAPACITY = "GMSHIELD_INTERACTIVE_CAPACITY"
+SEARCH_QUERY_REWRITE = "GMSHIELD_SEARCH_QUERY_REWRITE"
 OLLAMA_URL = "GMSHIELD_OLLAMA_URL"
 QDRANT_URL = "GMSHIELD_QDRANT_URL"
 QDRANT_API_KEY = "GMSHIELD_QDRANT_API_KEY"
@@ -215,6 +219,8 @@ class Settings:
     index: IndexSettings = field(default_factory=IndexSettings)
     interactive_capacity: int = DEFAULT_INTERACTIVE_CAPACITY
     models: ModelKeys = field(default_factory=ModelKeys)
+    # Whether a question with earlier turns is searched with its standalone query (`lanes.standalone`).
+    search_query_rewrite: bool = True
     # Never printed: excluded from repr.
     worker_credential: str = field(default=TEST_MODE_WORKER_CREDENTIAL, repr=False)
 
@@ -486,6 +492,10 @@ def check_settings(environment: Mapping[str, str], *, ca_file: str | None = None
     if capacity is None:
         raise SettingsRefused("setting.invalid", [INTERACTIVE_CAPACITY])
 
+    rewrite = (environment.get(SEARCH_QUERY_REWRITE) or "").strip()
+    if rewrite not in ("", "true", "false"):
+        raise SettingsRefused("setting.invalid", [SEARCH_QUERY_REWRITE])
+
     return Settings(
         test_mode=test_mode,
         backend_url=backend_url.rstrip("/"),
@@ -495,5 +505,6 @@ def check_settings(environment: Mapping[str, str], *, ca_file: str | None = None
         index=_index_settings(environment, test_mode),
         interactive_capacity=capacity,
         models=_model_keys(environment, test_mode),
+        search_query_rewrite=rewrite != "false",
         worker_credential=credential,
     )

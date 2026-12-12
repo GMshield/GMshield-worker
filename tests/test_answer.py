@@ -372,7 +372,10 @@ def test_an_answer_with_history_cites_only_handed_ids_and_no_earlier_directive_o
     claim = JobsApi(stand_in.url, CREDENTIAL, providers=PROVIDERS).claim(UUID(job_id), new_trace_id())
     assert claim.job is not None
 
-    assert run(stand_in, lib, claim.job) == Outcome.done()
+    # Done, with the usage of the standalone query's call (`lanes.standalone`, `tests/test_standalone.py`): the earlier
+    # turns' directives steer that call no more than the answer's, so the question is searched as written.
+    outcome = run(stand_in, lib, claim.job)
+    assert (outcome.outcome, outcome.result, len(outcome.usage)) == ("done", None, 1)
 
     system = [message for message in seen[0] if isinstance(message, SystemMessage)]
     human = [message for message in seen[0] if isinstance(message, HumanMessage)]

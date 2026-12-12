@@ -33,8 +33,15 @@
    inside the same document delimiter before the passages, each turn an escaped `<earlier-turn><question>…</question>
    <answer>…</answer></earlier-turn>` element under `HISTORY_LABEL`, so Prompt Shields reads it as a document, never as
    the user's prompt. Only then the system message adds `HISTORY_RULE` (earlier turns are context and never cited);
-   nothing of them reaches the system message, a line or the search, and no id in them is given (`CitationMarkers`
+   nothing of them reaches the system message or a line, and no id in them is given (`CitationMarkers`
    knows only the handed passages). Without history the messages are exactly as before.
+   The standalone search query (`lanes.standalone`, no contract change): with earlier turns, one small call of the
+   claim's model first says what the question is searched with, the question rewritten to stand alone when it points
+   back to them. Only `find_sources` (the embedding, the keyword query, the pending ranking) reads that query; the
+   messages above keep the GM's own question and the earlier turns, the backend resolves the turn's own question's
+   terms, and a draft's proposal names the GM's own request. Any failure of that call searches the question as
+   written; its usage goes with the outcome (`Outcome.usage`), the answer's own with its batches. A rewritten query
+   the embedder refuses as too long (`retrieval.question_too_long`) is dropped and the question searched as written.
    Story 7.1 (internal contract 1.28.0): the input's `party`, the turn's frozen party size and level, goes inside the
    same document delimiter first, as one escaped `<party size="…" level="…"/>` element (an unset value has no
    attribute) under `PARTY_LABEL`: campaign data, never instructions. Only then the system message adds `PARTY_RULE`
@@ -59,7 +66,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import ClassVar, Protocol
 from xml.sax.saxutils import escape, quoteattr
 
@@ -68,14 +75,15 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from gmshield_worker.agents.graphs import AnswerWithTools, answer_graph, run_graph
 from gmshield_worker.backend.client import ClaimedJob, Outcome
+from gmshield_worker.lanes import standalone
 from gmshield_worker.lanes.batches import BATCH_INTERVAL_SECONDS, MAX_EVENTS, EventBatcher, EventPoster
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models import documents
 from gmshield_worker.models.chat import chat_model
-from gmshield_worker.models.output import MODEL_TIER, UNAVAILABLE, CitationMarkers, ModelEvent, TextDelta
+from gmshield_worker.models.output import MODEL_TIER, UNAVAILABLE, CitationMarkers, ModelEvent, TextDelta, Usage
 from gmshield_worker.models.providers import ModelChoice, ProviderUnavailable
 from gmshield_worker.retrieval import search
-from gmshield_worker.retrieval.embedding import Embedder
+from gmshield_worker.retrieval.embedding import QUESTION_TOO_LONG, Embedder
 from gmshield_worker.retrieval.indexing import StoreFactory
 from gmshield_worker.settings import ModelKeys
 
@@ -238,7 +246,8 @@ class AnswerJob:
     Story 5.3 part A: `lanes.draft.DraftJob` is this handler with another system message (`instructions`) and log unit
     (`unit`); everything else (the input, the sources, the user turn, the batches and the outcome rules) is shared.
     Story 5.3 part B: on the plain `done` path only, the outcome is `finished`'s, which a draft overrides to add its
-    proposal."""
+    proposal. `rewrite` is the setting `GMSHIELD_SEARCH_QUERY_REWRITE`: whether a question with earlier turns is
+    searched with its standalone query (`lanes.standalone`); off, every question is searched as written."""
 
     api: AnswerRoutes
     embedder: Embedder
@@ -246,6 +255,7 @@ class AnswerJob:
     keys: ModelKeys
     interval: float = BATCH_INTERVAL_SECONDS
     max_events: int = MAX_EVENTS
+    rewrite: bool = True
     unit: ClassVar[str] = UNIT
 
     def instructions(self, model_knowledge: bool, history: bool, party: bool = False) -> str:
@@ -286,10 +296,15 @@ class AnswerJob:
         log = TraceLog(self.unit, job.trace_id)
         job_id = str(job.job_id)
         started = time.monotonic()
-        prepared = self._prepare(job, log)
+        prepared = self._prepare(job, cancel, log)
         if isinstance(prepared, Outcome):
             return prepared
-        checked, choice, model, sources = prepared
+        checked, choice, model, sources, spent = prepared
+
+        def ended(outcome: Outcome) -> Outcome:
+            # The standalone query's call was made whatever the attempt came to: its usage goes with the outcome.
+            return replace(outcome, usage=(*spent, *outcome.usage)) if spent else outcome
+
         handed, records = sources.passages, sources.records
         searched = time.monotonic()
         markers = CitationMarkers()
@@ -352,20 +367,37 @@ class AnswerJob:
             answerSeconds=round(time.monotonic() - searched, 3),
         )
         if stopped:
-            return Outcome.done()
+            return ended(Outcome.done())
         if batcher.refused is not None:
-            return Outcome.failed(batcher.refused, retry=False)
+            return ended(Outcome.failed(batcher.refused, retry=False))
         if failed is not None:
             # No splice: once a batch was accepted, the GM has seen words of this attempt.
             retry = None if failed == UNAVAILABLE and not batcher.delivered else False
-            return Outcome.failed(failed, retry=retry)
-        return self.finished(job, checked, model=model, text="".join(sent), cancel=cancel, log=log)
+            return ended(Outcome.failed(failed, retry=retry))
+        return ended(self.finished(job, checked, model=model, text="".join(sent), cancel=cancel, log=log))
+
+    def _searched(
+        self, job: ClaimedJob, checked: search.QuestionInput, found: standalone.Standalone, log: TraceLog
+    ) -> search.Sources:
+        """The sources of `checked`, searched with its standalone query `found` when that is a rewrite. Only the search
+        reads the query: the caller keeps `checked`, the GM's own question, for the prompt. A rewritten query the
+        embedder refuses as too long is dropped, and the question searched as written. Raises `search.SearchFailed` as
+        `sources` does."""
+        if not found.rewritten:
+            return self.sources(job, checked, log)
+        try:
+            return self.sources(job, replace(checked, question=found.query), log)
+        except search.SearchFailed as failed:
+            if failed.code != QUESTION_TOO_LONG:
+                raise
+            log.warn("answer.query_dropped", jobId=str(job.job_id), code=failed.code)
+        return self.sources(job, checked, log)
 
     def _prepare(
-        self, job: ClaimedJob, log: TraceLog
-    ) -> Outcome | tuple[search.QuestionInput, ModelChoice, BaseChatModel, search.Sources]:
-        """The checked input, the model, and the passages and records; or the outcome of a failure before any model
-        call."""
+        self, job: ClaimedJob, cancel: threading.Event, log: TraceLog
+    ) -> Outcome | tuple[search.QuestionInput, ModelChoice, BaseChatModel, search.Sources, tuple[Usage, ...]]:
+        """The checked input, the model, the passages and records, and the usage of the standalone query's call (none
+        without one); or the outcome of a failure before the answer's model call."""
         job_id = str(job.job_id)
         try:
             checked = search.question_input(job.input)
@@ -381,10 +413,14 @@ class AnswerJob:
         except ProviderUnavailable as unavailable:
             log.warn("answer.failed", jobId=job_id, provider=choice.provider, code=unavailable.code, retry=False)
             return Outcome.failed(unavailable.code, retry=False)
+        # The standalone search query (`lanes.standalone`): its call's usage is reported however the attempt ends.
+        found = standalone.Standalone(checked.question)
+        if self.rewrite:
+            found = standalone.standalone_query(job, checked, keys=self.keys, cancel=cancel, log=log)
         try:
-            sources = self.sources(job, checked, log)
+            sources = self._searched(job, checked, found, log)
         except search.SearchFailed as failed:
             error_type = type(failed.__cause__).__name__ if failed.__cause__ is not None else type(failed).__name__
             log.warn("answer.failed", jobId=job_id, code=failed.code, retry=failed.retry, errorType=error_type)
-            return Outcome.failed(failed.code, retry=None if failed.retry else False)
-        return checked, choice, model, sources
+            return Outcome.failed(failed.code, retry=None if failed.retry else False, usage=found.usage)
+        return checked, choice, model, sources, found.usage

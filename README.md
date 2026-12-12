@@ -98,7 +98,9 @@ Qdrant.
 A search embeds the question, queries each tier of the GM's library (the campaign, its system, optionally the GM's
 other materials) with dense and keyword search fused by reciprocal rank fusion, and adds the passages that are not
 indexed yet through a keyword fallback. The text of what was found is then read from the backend, which checks every
-id against the job's scope. Details: [docs/retrieval.md](docs/retrieval.md).
+id against the job's scope. A follow-up question in a conversation ("and at level 5?") is first rewritten by the
+model into a query that stands alone, for the search only; the answer still gets the GM's own words. Details:
+[docs/retrieval.md](docs/retrieval.md).
 
 ### Conversation and creation jobs
 
@@ -163,6 +165,7 @@ Everything is set by environment variables; [`.env.example`](.env.example) lists
 | `GMSHIELD_QDRANT_URL`, `GMSHIELD_QDRANT_API_KEY` | Qdrant |
 | `GMSHIELD_AZURE_OPENAI_API_KEY` and `_BASE_URL`, `GMSHIELD_ANTHROPIC_API_KEY`, `GMSHIELD_OPENAI_API_KEY` | the model providers; at least one key is required |
 | `GMSHIELD_INTERACTIVE_CAPACITY` | interactive jobs at once (default 2) |
+| `GMSHIELD_SEARCH_QUERY_REWRITE` | `true` (default) or `false`: search a follow-up question with its standalone query |
 | `GMSHIELD_WORK_DIR` | the work folder (default `/var/lib/gmshield-worker/work`) |
 | `GMSHIELD_MODE` | unset, or `test` (set only by the pipeline: no secrets, the fake model) |
 
