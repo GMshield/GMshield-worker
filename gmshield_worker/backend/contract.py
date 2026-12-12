@@ -60,6 +60,14 @@ import re
 # source, and its result carries `counts` ([{source, passages, records}]): the points with no `record_type` and the
 # record or artifact points. Only a backend at 1.33.0 creates one, so the minimum stays at 1.20.0 (deploy order:
 # worker, then backend, then frontend).
+# 1.34.0: a `conversation.turn` job has a draft's input and `area`; the worker decides whether it is a question or a
+# draft and its result carries `kind`. Only a backend at 1.34.0 creates one, so the minimum stays at 1.20.0 (deploy
+# order: worker, then backend, then frontend).
+# 1.35.0: a `proposal.advice` job suggests how to settle an ontology proposal whose name is taken: its input carries
+# `language`, `proposal` ({kind, name, definition, examples}), `taken` ({kind, name, definition} or null) and
+# `candidates` ([{id, name, definition}]), it reads nothing through the backend, and its result carries `action`
+# (rename, merge or reject), `reason` and, for a rename, `name`, for a merge, `targetId`. Only a backend at 1.35.0
+# creates one, so the minimum stays at 1.20.0 (deploy order: worker, then backend, then frontend).
 MINIMUM_BACKEND_CONTRACT_VERSION = "1.20.0"
 # The first contract with `PUT /internal/v1/index-recipe`: the worker states its index recipe at every check only to a
 # backend at least this new, and works as before with an older one (the minimum above stays).

@@ -21,7 +21,7 @@ from langchain_openai.chat_models.base import OpenAIAPIContextOverflowError, Ope
 from pydantic import SecretStr
 
 from gmshield_worker.ingestion import records
-from gmshield_worker.lanes import draft
+from gmshield_worker.lanes import advice, draft
 from gmshield_worker.models.chat import _ChatOpenAI, chat_model
 from gmshield_worker.models.fake import MODEL_MARKER, FakeChatModel
 from gmshield_worker.models.output import (
@@ -853,3 +853,26 @@ def test_chat_completions_answers_the_proposal_schema_through_strict_structured_
         "enum": ["encounter", "note", None],
     }
     assert request["messages"][0]["content"] == draft.PROPOSAL_PROMPT
+
+
+def test_chat_completions_answers_the_advice_schema_through_strict_structured_outputs() -> None:
+    # Internal contract 1.35.0: a proposal's advice, its target a nullable enum of the candidates' ids.
+    target = "0195a3c0-0000-7000-8000-0000000008c1"
+    raw: dict[str, object] = {
+        "language": "en",
+        "proposal": {"kind": "term", "name": "Advantage", "definition": None, "examples": []},
+        "taken": None,
+        "candidates": [{"id": target, "name": "Edge", "definition": None}],
+    }
+    advised = advice.advice_input(raw)
+    answer = {"action": "merge", "name": None, "targetId": target, "reason": "The same thing."}
+    client = completion({"content": json.dumps(answer), "refusal": None})
+    found = structured_call(openai_model(client), advice.advice_schema([target]), advice.advice_messages(advised))
+    assert found.parsed == answer
+    [request] = client.sent  # type: ignore[attr-defined]
+    sent = request["response_format"]["json_schema"]
+    assert (sent["name"], sent["strict"]) == ("proposal_advice", True)
+    assert sent["schema"]["properties"]["targetId"] == {"type": ["string", "null"], "enum": [target, None]}
+    assert sent["schema"]["properties"]["action"]["enum"] == ["rename", "merge", "reject"]
+    assert request["messages"][0]["content"] == advice.ADVICE_PROMPT
+    assert request["messages"][1]["content"] == advice.advice_turn(advised)
