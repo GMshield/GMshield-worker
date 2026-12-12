@@ -9,7 +9,8 @@ It imports pikepdf and the standard library only (never `gmshield_worker`: the i
 no credential, reaches no network, and writes only under OUT_DIR:
 
 - `original.pdf`: the whole file, cleaned and saved without encryption;
-- `batch-NNNNN.pdf`: every `BATCH_PAGES` pages of the cleaned file as a PDF of its own;
+- `batch-NNNNN.pdf`: every `BATCH_PAGES` pages of the cleaned file as a PDF of its own, holding only the resources
+  (images, fonts, forms) its pages use;
 - `manifest.json`: `{"pageTotal": N, "original": "original.pdf", "batches": [{"file", "firstPage", "lastPage"}]}`.
 
 Cleaning removes JavaScript (document, page, form and annotation actions, and the name tree), embedded and attached
@@ -162,7 +163,9 @@ def _points_outside(target: object, kept: set[tuple[int, int]]) -> bool:
 
 
 def write_batch(original: Path, first: int, last: int, target: Path) -> None:
-    """Pages `first` to `last` (from 1) of the cleaned original, as a PDF that holds nothing of the other pages."""
+    """Pages `first` to `last` (from 1) of the cleaned original, as a PDF that holds nothing of the other pages: each
+    page's resources are cut down to what its content and its forms use (each page then holds its own copy of a
+    dictionary the pages shared), unless a Type3 font of the file draws with its page's resources."""
     with Pdf.open(original) as part:
         del part.pages[last:]
         del part.pages[: first - 1]
@@ -187,7 +190,20 @@ def write_batch(original: Path, first: int, last: int, target: Path) -> None:
                 action = annotation.get("/A")
                 if isinstance(action, Dictionary) and action.get("/S") == Name.GoTo and _points_outside(action, kept):
                     del annotation["/A"]
+        # Pages often share one resource dictionary (their own or the page tree's) naming every image and font of the
+        # book: without pruning, each batch weighed as much as the whole file. qpdf does not read Type3 glyphs, so a
+        # glyph that draws with its page's resources would lose them: such a file keeps its batches whole.
+        if not _type3_borrows_resources(part):
+            part.remove_unreferenced_resources()
         part.save(target, encryption=False)
+
+
+def _type3_borrows_resources(pdf: Pdf) -> bool:
+    """Whether a Type3 font of `pdf` has no resources of its own: its glyphs then draw with the page's (PDF 1.1)."""
+    return any(
+        isinstance(item, Dictionary) and item.get("/Subtype") == Name.Type3 and "/Resources" not in item
+        for item in pdf.objects
+    )
 
 
 def _named(pdf: Pdf, key: str) -> object:
