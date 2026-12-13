@@ -116,6 +116,7 @@ lane claims, renews and reports.
 | `library.search` | every | a GM's search over the campaign's scope, no model | [The index and retrieval](retrieval.md#library-search) |
 | `rule.check` | every | finds the rule records a rule disagrees with | [Conversation and creation jobs](conversation-jobs.md#checking-a-rule-against-the-rules-in-play-rulecheck) |
 | `balance.check` | every | compares content with records of the same level | [Conversation and creation jobs](conversation-jobs.md#checking-contents-balance-balancecheck) |
+| `proposal.advice` | every | suggests how to settle a proposal whose name is taken, no search | [Conversation and creation jobs](conversation-jobs.md#advice-on-a-proposal-whose-name-is-taken-proposaladvice) |
 | `probe` | test only | works `workMs` and fails its first `failTimes` attempts with `probe.failed` | `gmshield_worker/lanes/probe.py` |
 | `test.question` | test only | runs `find_passages` and reports the handed-over ids | [The index and retrieval](retrieval.md#finding-the-passages-that-answer-a-question) |
 | `test.model` | test only | one model call through `AnswerWithTools` with `read_passages` | [Models and agents](models-and-agents.md#testmodel) |

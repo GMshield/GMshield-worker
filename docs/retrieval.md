@@ -118,7 +118,11 @@ the allowed version ids, `pending`
 the ids of the tier's passages that are not indexed (their index change has not ended or failed; the backend lists
 at most the first 5,000, 100 before backend contract 1.12.0),
 `tokenKey` Base64 of the owner's 32-byte token key. Provider, model and tier come with the claim's `model`
-2.10), never with the input; nothing here calls a model.
+2.10), never with the input; nothing here calls a model. For a question that comes with earlier turns, an answer and
+a draft hand `find_sources` a copy of the input whose `question` is the question's
+[standalone search query](conversation-jobs.md#the-standalone-search-query): a follow-up rewritten by the claim's
+model to stand alone (`lanes/standalone.py`, one call before the search; any failure leaves the question as
+written). Everything below reads that text as the question; the prompt keeps the GM's own.
 - When no tier has a source the answer is an empty list, with no embedding, no Qdrant query and no passages call.
 - The question is embedded as at indexing (`embeddinggemma:300m`, `truncate: false`, normalized) under the query
   prompt `task: search result | query: {question}`; its keyword vector is `query_vector(question, tokenKey)`, the
@@ -211,7 +215,8 @@ search gets one more Qdrant query of the resolved types the scope has, fused wit
 the resolved records come first among the records read, of whatever tier the backend labels, then the records
 search's, at most `search.RESOLVED_LIMIT` (12) in all, so the prompt holds no more record blocks than before. An empty answer, a 404 (a backend before 1.23.0), any failure, an answer out of the contract or a
 timeout leaves the search exactly as before, with `answer.terms_unavailable` (`reason`, `status`); a records read
-refused with resolved records in it is read again without them. The answer never fails because of term resolution,
+refused with resolved records in it is read again without them. The backend resolves the turn's own question, also
+when the search reads its standalone query: the route has no body, so the rewrite never reaches it. The answer never fails because of term resolution,
 the worker derives no definition or type from the names, and no name reaches a prompt or a line
 (`retrieval.terms_resolved` and `retrieval.search_done` carry counts, `termsSeconds` (the term call's own
 duration, the budget when it is late), `resolvedRecords` (those actually handed) and `resolvedLeftOut`). The library search resolves nothing. `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.20.0; deploy the

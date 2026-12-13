@@ -411,6 +411,7 @@ def test_ingestion_runs_in_every_mode_and_the_probes_in_test_mode_only() -> None
         "library.search",
         "rule.check",
         "balance.check",
+        "proposal.advice",
     }
     test_mode = check_settings({"GMSHIELD_MODE": "test"})
     assert set(handlers.handlers_for(test_mode)) == {
@@ -508,6 +509,7 @@ def test_build_lanes_puts_the_interactive_lane_first_with_its_capacity() -> None
         "library.search",
         "rule.check",
         "balance.check",
+        "proposal.advice",
     }
     # Story 2.10: every claim states the providers; test mode states all three.
     assert first.api is second.api

@@ -98,18 +98,25 @@ Qdrant.
 A search embeds the question, queries each tier of the GM's library (the campaign, its system, optionally the GM's
 other materials) with dense and keyword search fused by reciprocal rank fusion, and adds the passages that are not
 indexed yet through a keyword fallback. The text of what was found is then read from the backend, which checks every
-id against the job's scope. Details: [docs/retrieval.md](docs/retrieval.md).
+id against the job's scope. A follow-up question in a conversation ("and at level 5?") is first rewritten by the
+model into a query that stands alone, for the search only; the answer still gets the GM's own words. Details:
+[docs/retrieval.md](docs/retrieval.md).
 
 ### Conversation and creation jobs
 
 | Job kind | What the GM gets |
 |---|---|
 | `question.answer` | a streamed answer drawn from the library, with a citation after each statement |
-| `content.draft` | a draft of new content (a creature, an encounter, a character, an item) from the campaign's sources |
-| `conversation.turn` | the worker decides whether the request is a question or a draft, then runs it |
+| `content.draft` | a draft of new content (a rule, a creature, an encounter, a character, an item, a part of a story) from what the GM states or dictates, uncited, and from the campaign's sources, cited |
+| `conversation.turn` | the worker decides whether the request is a question or a draft (content the GM asks for, dictates or asks to keep, in any area), then runs it |
 | `library.search` | the passages and records that match a search, with no model call |
 | `rule.check` | the rules in play that a new rule disagrees with |
 | `balance.check` | how a piece of content compares with content of the same level |
+| `proposal.advice` | a suggestion to rename, merge or reject a proposed record type or term whose name is taken |
+
+A chat keeps its thread: the model reads the last six turns as written and a running summary of the older ones,
+which the worker updates with one small model call after an answer, each time four turns have left that window. The summary is
+context only, never a source.
 
 When sources disagree, the campaign's version leads. The model's own knowledge is used only when the GM turns it on,
 and is marked as such. Details: [docs/conversation-jobs.md](docs/conversation-jobs.md).
@@ -162,6 +169,8 @@ Everything is set by environment variables; [`.env.example`](.env.example) lists
 | `GMSHIELD_QDRANT_URL`, `GMSHIELD_QDRANT_API_KEY` | Qdrant |
 | `GMSHIELD_AZURE_OPENAI_API_KEY` and `_BASE_URL`, `GMSHIELD_ANTHROPIC_API_KEY`, `GMSHIELD_OPENAI_API_KEY` | the model providers; at least one key is required |
 | `GMSHIELD_INTERACTIVE_CAPACITY` | interactive jobs at once (default 2) |
+| `GMSHIELD_SEARCH_QUERY_REWRITE` | `true` (default) or `false`: search a follow-up question with its standalone query |
+| `GMSHIELD_CONVERSATION_SUMMARY` | `true` (default) or `false`: keep a running summary of a chat's older turns |
 | `GMSHIELD_WORK_DIR` | the work folder (default `/var/lib/gmshield-worker/work`) |
 | `GMSHIELD_MODE` | unset, or `test` (set only by the pipeline: no secrets, the fake model) |
 
@@ -191,7 +200,7 @@ Details: [docs/security.md](docs/security.md).
 | [docs/runtime.md](docs/runtime.md) | the start-up order, the contract check, health, logs, the lanes and the claim cycle, the handlers by job kind, shutdown |
 | [docs/ingestion.md](docs/ingestion.md) | every ingestion stage in detail: clean, photos, triage, layout, OCR, text, passages, page views, records and proposals, with limits and failure codes |
 | [docs/retrieval.md](docs/retrieval.md) | the index (embedding, keyword vector, the Qdrant collection, the index recipe), the index jobs, the search, the pending fallback, term resolution and the library search |
-| [docs/conversation-jobs.md](docs/conversation-jobs.md) | the answer, drafts, the turn the worker decides on, the party, overrides, the rule check and the balance check |
+| [docs/conversation-jobs.md](docs/conversation-jobs.md) | the answer, drafts, the turn the worker decides on, the party, overrides, the rule check, the balance check and a proposal's advice |
 | [docs/models-and-agents.md](docs/models-and-agents.md) | the providers and the claim's model, the chat models, the uniform output and failure codes, the agents, the fake model and the recorded streams |
 | [docs/backend-contract.md](docs/backend-contract.md) | the generated client, refreshing `contracts/internal.json`, the minimum contract version, which backend version each feature needs, deploy order |
 | [docs/configuration.md](docs/configuration.md) | every setting with its default and checks, test mode, secrets as files |

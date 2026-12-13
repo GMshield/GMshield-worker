@@ -50,9 +50,18 @@ when it lists none. `fake:refusal` and `fake:truncated` give no call and their s
 
 Internal contract 1.34.0: when a turn's decision schema (`INTENT_TOOL`, as `lanes.turn.INTENT_TITLE` names it) is
 bound as structured output, the answer is one call of it: `{kind: "draft"}` when the request (the `<question>` element
-only, never the area or the last turn) holds a `fake:draft` line or opens with a word that asks for content
-(`_INTENT_REQUEST`: crie, escreva, gere, monte, create, write, generate, build, draft), else `{kind: "question"}`.
-`fake:refusal` and `fake:truncated` give no call and their stop, as for the other schemas.
+only, never an earlier turn) holds a `fake:draft` line or opens with a word that asks for content, after any polite
+opening such as "poderia" or "could you" (`_opens_a_request`: crie, escreva, gere, monte, adicione, registre, defina,
+anote, create, write, generate, build, draft, add, record, register, define); and, as the decision's tie rule says, when
+the user turn's `<area>` is a creation assistant's (`_in_a_creation_area`) and the request holds no question mark: there
+a
+request that states content is a draft. Else `{kind: "question"}`. `fake:refusal` and `fake:truncated` give no call and
+their stop, as for the other schemas.
+
+The GM's own content: when a draft's system message holds the rules on it (`OWN_MARKER`, the words that open them in
+`lanes.draft.DRAFT_PROMPT`) and the request (the `<question>` element) holds a `fake:own <text>` line (`OWN`), the draft
+holds that text as one uncited line (`OWN_FIELD`) before its cited fields, and is written with no id too: content the
+GM states is drafted whatever the search found. Without the line a draft is as before.
 
 Story 7.3: when a draft's system message holds the fit rules (`FIT_MARKER`, the words that open them in
 `lanes.draft.DRAFT_PROMPT`) and the request (the `<question>` element) asks for loot or an encounter (`_FIT_REQUEST`: a
@@ -82,9 +91,37 @@ through `_DATA_BLOCK`) whose text holds `fake:same` (`SAME`), in the order given
 `BALANCE_VALUES` (one above, one within); otherwise there is no level, no id and no value. `fake:refusal`,
 `fake:truncated` and `fake:outage` work as for the rule check.
 
+Internal contract 1.35.0: when a proposal advice's schema (`ADVICE_TOOL`, as `lanes.advice.ADVICE_TITLE` names it) is
+bound as structured output, the answer is one call of it (`fake_advice`), read from the user turn's `<proposal …>` and
+`<candidate id="…">` elements: `reject` when the proposal holds `fake:reject` (`ADVICE_REJECT`); `rename` to the
+proposal's name followed by `ADVICE_SUFFIX` when it holds `fake:rename` (`ADVICE_RENAME`); `merge` into the first
+candidate when it holds `fake:merge` (`ADVICE_MERGE`) and there is a candidate; with no directive, `merge` into the
+first candidate of the proposal's own name (case and spacing aside), else that `rename`. The reason is the fixed
+sentence of the action (`ADVICE_REASONS`) in the language the task line ends with (`(en).`, else pt-BR).
+`fake:refusal`, `fake:truncated` and `fake:outage` work as for the rule check.
+
+The standalone search query: when its schema (`QUERY_TOOL`, as `lanes.standalone.QUERY_TITLE` names it) is bound as
+structured output, the answer is one call of it (`fake_query`), read from the question (the `<question>` element only,
+never an earlier turn): `{standalone: false, query}` with the rest of a `fake:search <query>` line (`SEARCH`) of the
+question, else `{standalone: true, query: ""}`, so a question is searched as written unless it asks otherwise and no
+recorded flow moves. A question that holds `fake:search-refusal` (`SEARCH_REFUSAL`) gets the provider's refusal stop
+for this call only (the answer that follows is written as usual), which proves the fallback; `fake:refusal`,
+`fake:truncated` and `fake:outage` work as for the other schemas.
+
 Story 3.10: the earlier turns of a conversation (`<earlier-turn>` elements, as `lanes.answer.user_turn` writes them) are
 left out before anything is read from a user turn, so a directive or an id in an earlier question or answer neither
-changes the answer nor is cited: directives and cited ids come from the question and the passages only.
+changes the answer nor is cited: directives and cited ids come from the question and the passages only. Internal
+contract 1.37.0: the conversation's summary (a `<conversation-summary>` element, as `lanes.summary.summary_block` writes
+it) is left out the same way.
+
+The conversation's summary (internal contract 1.37.0): when its schema (`SUMMARY_TOOL`, as `lanes.summary.SUMMARY_TITLE`
+names it) is bound as structured output, the answer is one call of it (`fake_summary`): `{summary}` with a fixed
+sentence that counts the turns of the user turn (its `<earlier-turn>` elements), followed by `SUMMARY_MERGED` when the
+user turn holds a summary so far. Nothing of a turn's text is copied, so no recorded flow depends on one. The call has
+no question, so its directives are read from the turns themselves: a turn that holds `fake:summary-refusal`
+(`SUMMARY_REFUSAL`) gets the provider's refusal stop, `fake:summary-truncated` (`SUMMARY_TRUNCATED`) its length stop,
+`fake:summary-outage` (`SUMMARY_OUTAGE`) an outage, and `fake:summary-long` (`SUMMARY_LONG`) a summary one code point
+past the backend's limit. No other directive of a turn is read (`fake:refusal` in an old question changes nothing).
 """
 
 from __future__ import annotations
@@ -129,7 +166,61 @@ _QUESTION = re.compile(r"<question>(.*?)</question>", re.DOTALL)
 _RECORD_TYPE = re.compile(r'<record-type key="([a-z][a-z0-9_]{0,31})">', re.ASCII)
 # Internal contract 1.34.0: a turn's decision schema, and the words that open a request for content.
 INTENT_TOOL = "turn_intent"
-_INTENT_REQUEST = re.compile(r"\s*(?:crie|criar|escreva|gere|monte|create|write|generate|build|draft)\b", re.IGNORECASE)
+_INTENT_OPENERS = ("por favor", "please", "poderia", "pode", "could you", "can you", "would you")
+_INTENT_VERBS = frozenset(
+    {
+        "crie", "criar", "escreva", "gere", "monte", "adicione", "adicionar", "registre", "registrar", "defina",
+        "definir", "anote", "anotar", "create", "write", "generate", "build", "draft", "add", "record", "register",
+        "define",
+    }
+)  # fmt: skip
+
+
+def _opens_a_request(asked: str) -> bool:
+    """Whether `asked` opens with a word that asks for content, after one polite opener at most ("poderia",
+    "could you"). Plain string steps, not a regular expression: an optional group followed by runs of blanks is
+    matched in more than one way, which SonarQube refuses (S8786)."""
+    rest = asked.lstrip().lower()
+    for opener in _INTENT_OPENERS:
+        after = rest[len(opener) :]
+        if rest.startswith(opener) and after[:1] in (",", " ", "\t", "\n", "\r"):
+            rest = after.lstrip(", \t\n\r")
+            break
+    word = []
+    for char in rest:
+        if not (char.isalnum() or char == "_"):
+            break
+        word.append(char)
+    return "".join(word) in _INTENT_VERBS
+
+
+# The area of a creation assistant in a decision's user turn, as `lanes.turn.AREA_LABELS` describes each of them.
+# Plain string steps, not a regular expression: "[^<]*" before a literal is matched in more than one way, which
+# SonarQube refuses (S8786).
+_AREA_OPEN = "<area>"
+_AREA_CLOSE = "</area>"
+_CREATION_WORDS = "creation assistant"
+
+
+def _in_a_creation_area(text: str) -> bool:
+    """Whether an `<area>` element of `text` describes a creation assistant."""
+    start = text.find(_AREA_OPEN)
+    while start >= 0:
+        end = text.find(_AREA_CLOSE, start)
+        if end < 0:
+            return False
+        if _CREATION_WORDS in text[start + len(_AREA_OPEN) : end]:
+            return True
+        start = text.find(_AREA_OPEN, end)
+    return False
+
+
+# The GM's own content: the words that open its rules in a draft's system message (`lanes.draft.OWN_RULES`), the line of
+# the request that states content (the same linear shape as a record's line) and the draft's uncited line for it.
+OWN_MARKER = "The GM's own content is what the request itself states"
+OWN = "fake:own"
+_OWN_LINE = re.compile(r"fake:own[ \t]+([^\s<][^\n<]{0,499})")
+OWN_FIELD = "- Do mestre: "
 # Story 4.4: the line that asks the fake for one proposal, which quotes the line itself (the same linear shape).
 PROPOSAL = "fake:proposal"
 _PROPOSAL_LINE = re.compile(r"fake:proposal[ \t]+(record_type|term)[ \t]+([^\s<][^\n<]{0,119})")
@@ -179,6 +270,45 @@ BALANCE_VALUES = (
     {"name": "Custo", "verdict": "within", "explanation": "Dentro do que os registros do mesmo nível cobram."},
 )
 _CHECKED = re.compile(r"<checked [^>]*>(.*?)</checked>", re.DOTALL)
+# Internal contract 1.35.0: a proposal advice's structured output, the directives of a proposal block, what a renamed
+# proposal's name ends with, a candidate's block (`lanes.advice.candidate_block`) and each action's fixed reason.
+ADVICE_TOOL = "proposal_advice"
+ADVICE_REJECT = "fake:reject"
+ADVICE_RENAME = "fake:rename"
+ADVICE_MERGE = "fake:merge"
+ADVICE_SUFFIX = " (2)"
+ADVICE_NAME_MAX = 120
+_CANDIDATE = re.compile(r'<candidate id="([0-9a-fA-F-]{36})"><name>(.*?)</name>', re.DOTALL)
+ADVICE_REASONS = {
+    "pt-BR": {
+        "rename": "Sugestão simulada: é outra coisa com o mesmo nome, então um nome próprio resolve.",
+        "merge": "Sugestão simulada: a proposta nomeia a mesma coisa que já existe.",
+        "reject": "Sugestão simulada: a proposta não é um tipo nem um termo útil.",
+    },
+    "en": {
+        "rename": "Simulated suggestion: it is a different thing with the same name, so a name of its own settles it.",
+        "merge": "Simulated suggestion: the proposal names the same thing that already exists.",
+        "reject": "Simulated suggestion: the proposal is not a useful type or term.",
+    },
+}
+# The standalone search query's structured output (`lanes.standalone`), the line of the question that sets its answer
+# (the same linear shape as a record's line) and the directive that refuses this call alone.
+QUERY_TOOL = "search_query"
+SEARCH = "fake:search"
+SEARCH_REFUSAL = "fake:search-refusal"
+_SEARCH_LINE = re.compile(r"fake:search[ \t]+([^\s<][^\n<]{0,499})")
+# Internal contract 1.37.0: the conversation summary's structured output (`lanes.summary`), its fixed texts, the
+# directives a turn to fold may hold, and the summary element a prompt holds.
+SUMMARY_TOOL = "conversation_summary"
+SUMMARY_SENTENCE = "Resumo simulado de {turns} turno(s) anteriores da conversa."
+SUMMARY_MERGED = " Inclui o resumo anterior."
+SUMMARY_REFUSAL = "fake:summary-refusal"
+SUMMARY_TRUNCATED = "fake:summary-truncated"
+SUMMARY_OUTAGE = "fake:summary-outage"
+SUMMARY_LONG = "fake:summary-long"
+SUMMARY_LIMIT = 2400
+_SUMMARY_OPEN = "<conversation-summary>"
+_SUMMARY_CLOSE = "</conversation-summary>"
 # Story 3.10: an earlier turn of the conversation, as `lanes.answer.user_turn` writes it (its text escaped inside).
 _EARLIER_OPEN = "<earlier-turn>"
 _EARLIER_CLOSE = "</earlier-turn>"
@@ -188,18 +318,36 @@ def _text(message: BaseMessage) -> str:
     return message.content if isinstance(message.content, str) else str(message.text)
 
 
-def _without_history(text: str) -> str:
-    """The text without its earlier turns (Story 3.10): each `<earlier-turn>` element is cut out whole."""
+def _without(text: str, opening: str, closing: str) -> str:
+    """The text without its elements between `opening` and `closing`: each is cut out whole."""
     kept: list[str] = []
     start = 0
-    while (opened := text.find(_EARLIER_OPEN, start)) != -1:
-        closed = text.find(_EARLIER_CLOSE, opened)
+    while (opened := text.find(opening, start)) != -1:
+        closed = text.find(closing, opened)
         if closed == -1:
             break
         kept.append(text[start:opened])
-        start = closed + len(_EARLIER_CLOSE)
+        start = closed + len(closing)
     kept.append(text[start:])
     return "".join(kept)
+
+
+def _without_history(text: str) -> str:
+    """The text without its earlier turns (Story 3.10) and without the conversation's summary (contract 1.37.0): each
+    `<earlier-turn>` and `<conversation-summary>` element is cut out whole."""
+    return _without(_without(text, _EARLIER_OPEN, _EARLIER_CLOSE), _SUMMARY_OPEN, _SUMMARY_CLOSE)
+
+
+def fake_summary(text: str) -> dict[str, str]:
+    """The fake's conversation summary (internal contract 1.37.0), as the module says, from the whole user turn
+    `text`: `SUMMARY_SENTENCE` with the count of its `<earlier-turn>` elements, then `SUMMARY_MERGED` when it holds a
+    summary so far; one code point past `SUMMARY_LIMIT` when a turn holds `SUMMARY_LONG`."""
+    summary = SUMMARY_SENTENCE.format(turns=text.count(_EARLIER_OPEN))
+    if _SUMMARY_OPEN in text:
+        summary += SUMMARY_MERGED
+    if SUMMARY_LONG in text:
+        summary = summary.ljust(SUMMARY_LIMIT + 1, ".")
+    return {"summary": summary}
 
 
 def _digest(messages: Sequence[BaseMessage]) -> str:
@@ -255,12 +403,35 @@ def fake_draft_proposal(text: str) -> dict[str, str | None]:
 
 def fake_intent(text: str) -> dict[str, str]:
     """The fake's decision on a turn (internal contract 1.34.0), as the module says: `draft` for a request with a
-    `fake:draft` line or one that opens with a word asking for content, else `question`."""
+    `fake:draft` line, one that opens with a word asking for content, or one with no question mark in a creation
+    assistant; else `question`."""
     # The request is the user turn's last `<question>`: the last turn's own comes before it, inside the delimiter.
     requests = _QUESTION.findall(text)
     asked = html.unescape(requests[-1]) if requests else ""
-    wanted = DRAFT_PROPOSAL in asked or _INTENT_REQUEST.match(asked) is not None
-    return {"kind": "draft" if wanted else "question"}
+    wanted = DRAFT_PROPOSAL in asked or _opens_a_request(asked)
+    stated = "?" not in asked and _in_a_creation_area(text)
+    return {"kind": "draft" if wanted or stated else "question"}
+
+
+def stated_content(system: str, asked: str) -> str | None:
+    """The GM's own content of this draft: the text of the request's `fake:own` line when the system message holds
+    `OWN_MARKER`; None otherwise."""
+    if OWN_MARKER not in system:
+        return None
+    request = _QUESTION.search(asked)
+    line = _OWN_LINE.search(request.group(1)) if request is not None else None
+    return html.unescape(line.group(1).strip()) if line is not None else None
+
+
+def fake_query(text: str) -> dict[str, Any]:
+    """The fake's standalone search query, as the module says: the rest of the question's `fake:search` line as the
+    query, else the question as standing alone."""
+    # The question is the user turn's last `<question>`; the earlier turns were cut out before `text` was read.
+    requests = _QUESTION.findall(text)
+    line = _SEARCH_LINE.search(requests[-1]) if requests else None
+    if line is None:
+        return {"standalone": True, "query": ""}
+    return {"standalone": False, "query": html.unescape(line.group(1).strip())}
 
 
 def fake_conflicts(text: str) -> dict[str, Any]:
@@ -281,6 +452,38 @@ def fake_balance(text: str) -> dict[str, Any]:
     return {"level": FAKE_LEVEL, "comparableIds": list(ids), "values": [dict(value) for value in BALANCE_VALUES]}
 
 
+def _between(text: str, opened: str, closed: str) -> str:
+    """What `text` holds between its first `opened` and the first `closed` after it; nothing without both."""
+    start = text.find(opened)
+    end = text.find(closed, start + len(opened)) if start != -1 else -1
+    return text[start + len(opened) : end] if end != -1 else ""
+
+
+def _folded(name: str) -> str:
+    """A name with case and spacing aside."""
+    return " ".join(html.unescape(name).split()).casefold()
+
+
+def fake_advice(text: str) -> dict[str, Any]:
+    """The fake's proposal advice (internal contract 1.35.0), as the module says: a directive of the proposal block
+    decides, else a candidate of the proposal's own name is merged into, else the proposal is renamed."""
+    proposal = _between(text, "<proposal ", "</proposal>")
+    name = " ".join(html.unescape(_between(proposal, "<name>", "</name>")).split())
+    candidates = _CANDIDATE.findall(text)
+    reasons = ADVICE_REASONS["en" if text.rstrip().endswith("(en).") else "pt-BR"]
+    target: str | None = None
+    if ADVICE_REJECT in proposal:
+        return {"action": "reject", "name": None, "targetId": None, "reason": reasons["reject"]}
+    if ADVICE_MERGE in proposal and candidates:
+        target = candidates[0][0]
+    elif ADVICE_RENAME not in proposal:
+        target = next((one for one, other in candidates if _folded(other) == name.casefold()), None)
+    if target is not None:
+        return {"action": "merge", "name": None, "targetId": target, "reason": reasons["merge"]}
+    renamed = name[: ADVICE_NAME_MAX - len(ADVICE_SUFFIX)].strip() + ADVICE_SUFFIX
+    return {"action": "rename", "name": renamed, "targetId": None, "reason": reasons["rename"]}
+
+
 def answer_text(
     provider: str, ids: Sequence[str], tiers: Mapping[str, str] | None = None, *, model_knowledge: bool = False
 ) -> str:
@@ -299,15 +502,26 @@ def draft_model_paragraph(provider: str) -> str:
     return f"{MODEL_MARKER}Conhecimento do modelo simulado ({provider}): em geral, assim se faz."
 
 
-def draft_text(provider: str, ids: Sequence[str], *, model_knowledge: bool = False, fit: str | None = None) -> str:
+def draft_text(
+    provider: str,
+    ids: Sequence[str],
+    *,
+    model_knowledge: bool = False,
+    fit: str | None = None,
+    own: str | None = None,
+) -> str:
     """The fake's draft (Story 5.3 part A): a heading naming "Rascunho simulado (provider)", then one cited field per
     id in the order given (the backend's tier order, campaign first), with no tier marker; without any id, one sentence
     saying nothing fits. Story 7.3: a fitted draft's `fit` (`fit_text`) follows its fields. With `model_knowledge`, a
-    last paragraph opened by `MODEL_MARKER`, uncited, as `answer_text` adds it; with no id, only that paragraph."""
+    last paragraph opened by `MODEL_MARKER`, uncited, as `answer_text` adds it; with no id, only that paragraph. The
+    GM's own content (`own`, from `stated_content`) is one uncited line, `OWN_FIELD` and the text, before the cited
+    fields; such a draft is written without any id too, never as the nothing-fits sentence."""
     model = draft_model_paragraph(provider)
-    if not ids:
+    if not ids and own is None:
         return model if model_knowledge else f"Rascunho simulado ({provider}): nada nas fontes serve para este pedido."
-    fields = "\n".join(f"- Elemento {number}: da fonte ✓[[{source}]]" for number, source in enumerate(ids, 1))
+    lines = [f"{OWN_FIELD}{own}"] if own is not None else []
+    lines += [f"- Elemento {number}: da fonte ✓[[{source}]]" for number, source in enumerate(ids, 1)]
+    fields = "\n".join(lines)
     drafted = f"## Rascunho simulado ({provider})\n\n{fields}\n\nFim."
     if fit is not None:
         drafted = f"{drafted}\n\n{fit}"
@@ -442,21 +656,32 @@ class FakeChatModel(BaseChatModel):
         response_id = f"msg_fake{digest}" if anthropic else f"chatcmpl-fake{digest}"
         words = sum(len(_text(message).split()) for message in messages)
 
-        if RECORDS_TOOL in tools:
-            yield from self._records(asked, response_id, words, anthropic=anthropic, digest=digest)
+        if RECORDS_TOOL in tools or SUMMARY_TOOL in tools:
+            # The fold call has no question: its turns are the data, and its own directives are read from them.
+            whole = " ".join(_text(message) for message in messages if isinstance(message, HumanMessage))
+            yield from (
+                self._records(asked, response_id, words, anthropic=anthropic, digest=digest)
+                if RECORDS_TOOL in tools
+                else self._summary(whole, response_id, words, anthropic=anthropic, digest=digest)
+            )
             return
 
-        # The one-call structured answers (Stories 5.3, 7.5, 7.6, and a turn's decision), each read from the user turn.
+        # The one-call structured answers (Stories 5.3, 7.5, 7.6, a turn's decision, a proposal's advice and the
+        # standalone search query), each read from the user turn.
         answers: dict[str, Callable[[str], Mapping[str, Any]]] = {
+            ADVICE_TOOL: fake_advice,
             BALANCE_TOOL: fake_balance,
             CONFLICTS_TOOL: fake_conflicts,
             PROPOSAL_TOOL: fake_draft_proposal,
             INTENT_TOOL: fake_intent,
+            QUERY_TOOL: fake_query,
         }
         for tool, answer in answers.items():
             if tool in tools:
+                # `fake:search-refusal` refuses the standalone query's call alone.
+                stops = f"{asked} {REFUSAL}" if tool == QUERY_TOOL and SEARCH_REFUSAL in asked else asked
                 yield from self._structured(
-                    tool, answer(asked), asked, response_id, words, anthropic=anthropic, digest=digest
+                    tool, answer(asked), stops, response_id, words, anthropic=anthropic, digest=digest
                 )
                 return
 
@@ -478,7 +703,8 @@ class FakeChatModel(BaseChatModel):
             text = mechanics_text(self.provider, close, model_knowledge=model_knowledge)
         elif DRAFT_MARKER in system:
             fit = fitted(system, asked, given)
-            text = draft_text(self.provider, cited, model_knowledge=model_knowledge, fit=fit)
+            own = stated_content(system, asked)
+            text = draft_text(self.provider, cited, model_knowledge=model_knowledge, fit=fit, own=own)
         else:
             text = answer_text(self.provider, cited, tiers, model_knowledge=model_knowledge)
         if REFUSAL in asked:
@@ -500,6 +726,19 @@ class FakeChatModel(BaseChatModel):
         proposals), or a refusal's or a truncation's stop with no call."""
         found = {"records": fake_records(asked), "proposals": fake_proposals(asked)}
         yield from self._structured(RECORDS_TOOL, found, asked, response_id, words, anthropic=anthropic, digest=digest)
+
+    def _summary(
+        self, whole: str, response_id: str, words: int, *, anthropic: bool, digest: str
+    ) -> Iterator[ChatGenerationChunk]:
+        """The structured answer of a conversation summary (contract 1.37.0): one call of `SUMMARY_TOOL`, or what a
+        turn's `fake:summary-…` directive asks for (an outage, a refusal's or a truncation's stop)."""
+        if SUMMARY_OUTAGE in whole:
+            raise ModelConnectionError("fake outage")
+        stops = "".join(
+            stop for mark, stop in ((SUMMARY_REFUSAL, REFUSAL), (SUMMARY_TRUNCATED, TRUNCATED)) if mark in whole
+        )
+        found = fake_summary(whole)
+        yield from self._structured(SUMMARY_TOOL, found, stops, response_id, words, anthropic=anthropic, digest=digest)
 
     def _structured(
         self,

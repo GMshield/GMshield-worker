@@ -46,6 +46,11 @@ Since Story 2.6 (contract 1.11.0) a usage may say `estimated` (a boolean, else 4
 once a job has that many accepted batches, every later batch of it stores no event, only its usage, and is answered
 `{"stop": true}`, as the backend does after a stop.
 
+Since contract 1.37.0 a done outcome of `question.answer`, `content.draft` or `conversation.turn` may carry
+`conversationSummary` in its result: the stand-in checks it as the backend does (`summary_verdict`) and keeps what it
+did with it in the job's `summaries` (`stored`, or `malformed` or `stale` for one it ignored). It never refuses the
+outcome for it.
+
 Since contract 1.12.0 it serves `PUT /internal/v1/index-recipe` as the backend does: a body `{indexRecipe}` with a
 recipe as the backend reads it is answered 204 and kept in `recipe_statements`; anything else 400 `request.invalid`.
 `recipe_status` forces an answer (for example 503).
@@ -75,7 +80,6 @@ import re
 import secrets
 import ssl
 import threading
-import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -119,6 +123,9 @@ class StandInJob:
     output_ids: set[str] = field(default_factory=set)
     model: dict[str, str] | None = None
     ended_code: str | None = None
+    # Internal contract 1.37.0: what the backend did with each `conversationSummary` a done outcome carried, in order
+    # (`summary_verdict`): `stored`, or the reason it was ignored.
+    summaries: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -187,6 +194,9 @@ class StandIn:
     terms: dict[str, Any] | None = None
     terms_status: int | None = None
     terms_delay: float = 0.0
+    # Set when the stand-in stops serving: a held-back answer (`terms_delay`) is let go at once, so a long delay never
+    # holds up a test's end or the caller's thread that still waits for it.
+    released: threading.Event = field(default_factory=threading.Event)
     recipe_statements: list[str] = field(default_factory=list)
     recipe_status: int | None = None
 
@@ -876,6 +886,24 @@ def balance_result_valid(state: StandIn, job: StandInJob, result: object) -> boo
     )
 
 
+def advice_result_valid(job: StandInJob, result: object) -> bool:
+    """The backend's rules for a done `proposal.advice` (internal contract 1.35.0): `action` rename, merge or reject;
+    `name` for a rename only, 1 to 120 code points once trimmed, on one line; `targetId` for a merge only, the id of
+    one of the input's candidates; `reason` one line of 1 to 300 code points; no other key."""
+    if not isinstance(result, dict) or not _one_line(result.get("reason"), 300):
+        return False
+    action = result.get("action")
+    expected = {"rename": {"name"}, "merge": {"targetId"}, "reject": set()}.get(str(action))
+    if expected is None or set(result) != {"action", "reason"} | expected:
+        return False
+    if action == "rename":
+        return _one_line(result["name"], 120)
+    if action == "merge":
+        candidates = job.input.get("candidates") or []
+        return result["targetId"] in [item.get("id") for item in candidates if isinstance(item, dict)]
+    return True
+
+
 def index_result_valid(result: object) -> bool:
     """The backend's rule for a done `index.change` (`IndexChanges.completed`): the recipe it was indexed with."""
     return (
@@ -903,6 +931,33 @@ def count_result_valid(job: StandInJob, result: object) -> bool:
         if not all(type(entry.get(key)) is int and entry[key] >= 0 for key in ("passages", "records")):
             return False
     return True
+
+
+SUMMARY_KINDS = ("question.answer", "content.draft", "conversation.turn")
+MAX_SUMMARY = 2400
+# A claim's `summaryThrough` as the backend writes it: the conversation's summary epoch and a turn's id.
+SUMMARY_THROUGH = re.compile(
+    r"(0|[1-9][0-9]{0,18}):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII
+)
+
+
+def summary_verdict(job: StandInJob, result: object) -> str | None:
+    """What the backend does with a done outcome's `conversationSummary` (internal contract 1.37.0,
+    `Conversations.summarized`): None for an absent or null one (nothing to do); `malformed` for one that is not an
+    object, whose `text` is not a string, is blank or has more than 2,400 code points, or whose `through` is not a
+    token; `stale` for a token that is not this claim's (the stand-in's conversation never changes meanwhile); else
+    `stored`. None of these refuses the result: an ignored summary never fails the job."""
+    reported = result.get("conversationSummary") if isinstance(result, dict) else None
+    if reported is None:
+        return None
+    if not isinstance(reported, dict):
+        return "malformed"
+    text, through = reported.get("text"), reported.get("through")
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_SUMMARY:
+        return "malformed"
+    if not isinstance(through, str) or len(through) > 64 or not SUMMARY_THROUGH.fullmatch(through):
+        return "malformed"
+    return "stored" if through == job.input.get("summaryThrough") else "stale"
 
 
 def _usage_valid(usage: object) -> bool:
@@ -933,10 +988,14 @@ def _outcome(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
         "content.draft": lambda: draft_result_valid(result),
         "rule.check": lambda: conflict_result_valid(state, job, result),
         "balance.check": lambda: balance_result_valid(state, job, result),
+        "proposal.advice": lambda: advice_result_valid(job, result),
     }
     if done and job.kind in checks and not checks[job.kind]():
         return problem(400, "job.result_invalid")
     job.outcomes.append(outcome)
+    verdict = summary_verdict(job, result) if done and job.kind in SUMMARY_KINDS else None
+    if verdict is not None:
+        job.summaries.append(verdict)
     for item in outcome.get("usage") or []:
         state.usage.setdefault(item["callId"], item)
     if outcome["outcome"] == "failed":
@@ -977,8 +1036,8 @@ def _route(state: StandIn, method: str, path: str, headers: dict[str, str], body
     if method != "POST":
         return problem(404, "request.not_found")
     if path.endswith("/terms") and state.terms_delay > 0:
-        # Outside the lock, so the answer's other calls go on meanwhile.
-        time.sleep(state.terms_delay)
+        # Outside the lock, so the answer's other calls go on meanwhile. Ended early when the stand-in stops.
+        state.released.wait(state.terms_delay)
     with state.lock:
         return _jobs(state, path, headers, body)
 
@@ -1035,6 +1094,7 @@ def serving(state: StandIn, tls: ssl.SSLContext | None = None) -> Iterator[Stand
     try:
         yield state
     finally:
+        state.released.set()
         server.shutdown()
         server.server_close()
 

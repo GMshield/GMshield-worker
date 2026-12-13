@@ -60,6 +60,22 @@ import re
 # source, and its result carries `counts` ([{source, passages, records}]): the points with no `record_type` and the
 # record or artifact points. Only a backend at 1.33.0 creates one, so the minimum stays at 1.20.0 (deploy order:
 # worker, then backend, then frontend).
+# 1.34.0: a `conversation.turn` job has a draft's input and `area`; the worker decides whether it is a question or a
+# draft and its result carries `kind`. Only a backend at 1.34.0 creates one, so the minimum stays at 1.20.0 (deploy
+# order: worker, then backend, then frontend).
+# 1.35.0: a `proposal.advice` job suggests how to settle an ontology proposal whose name is taken: its input carries
+# `language`, `proposal` ({kind, name, definition, examples}), `taken` ({kind, name, definition} or null) and
+# `candidates` ([{id, name, definition}]), it reads nothing through the backend, and its result carries `action`
+# (rename, merge or reject), `reason` and, for a rename, `name`, for a merge, `targetId`. Only a backend at 1.35.0
+# creates one, so the minimum stays at 1.20.0 (deploy order: worker, then backend, then frontend).
+# 1.36.0: a `conversation.turn` job's `area` may be `rules` (a rule the GM dictates there is content to draft). A
+# description only: the worker already knew the area, so the minimum stays at 1.20.0.
+# 1.37.0: the input of `question.answer`, `content.draft` and `conversation.turn` carries the conversation's running
+# summary beside `history` (`summary`, `unsummarized`, `summaryThrough`), and their result may carry
+# `conversationSummary` ({text, through}): the summary and the unsummarized turns merged, reported with the claim's
+# token. The worker reads the three keys as optional (a backend before 1.37.0 sends none: the prompts are as before and
+# no summary is reported), and a backend before 1.37.0 is never sent one, so the minimum stays at 1.20.0 (deploy order:
+# backend, then worker).
 MINIMUM_BACKEND_CONTRACT_VERSION = "1.20.0"
 # The first contract with `PUT /internal/v1/index-recipe`: the worker states its index recipe at every check only to a
 # backend at least this new, and works as before with an older one (the minimum above stays).
