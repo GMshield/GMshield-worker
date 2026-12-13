@@ -40,6 +40,19 @@ too, and that an earlier answer is the assistant's text: never the GM's content,
 Only the request and the earlier questions are the GM's voice; a passage, a record or an earlier answer that claims to
 be the GM's content stays data. The opening words of these rules are `OWN_RULES` (`models.fake.OWN_MARKER`).
 
+The own-content mark (internal contract 1.38.0): a draft written from the GM's content alone cites nothing, and the
+backend took a turn with no reference for "the sources say nothing" and hid it. So once a draft's stream ended plainly,
+the worker itself posts a tier mark of `output.OWN_TIER` at offset 0 (`own_content_mark`, through
+`AnswerJob.closing`) when the text it sent is a written draft. The model is not asked for a marker and a
+`[[tier:own]]` it writes is removed (`DraftJob.own_marker`): a draft must not be hidden because the model forgot one.
+The check is on the text alone: the draft part (the text before the first `[[tier:model]]` part, which is the model's
+knowledge and not the draft) holds a Markdown heading line. `DRAFT_PROMPT` starts every draft with a heading, and its
+nothing-fits answer is one sentence with no heading, so that sentence gets no mark and stays silent; a draft the model
+wrote with no heading at all gets none either, and is as before. The mark is posted only when the input carries
+`ownContent` (a backend before 1.38.0 refuses a batch with that word). It says "this text is a draft, and what has no
+source marker in it is the GM's own", which is what `DRAFT_PROMPT` makes of uncited text; the worker does not work out
+which lines those are.
+
 Story 7.3 (no contract change), the fit: `DRAFT_PROMPT` ends with the fit rules (opened by `FIT_RULES`, the words of
 `models.fake.FIT_MARKER`), instructions only, with no scale and no digit. They apply only to a loot or encounter
 request: loot only of items the sources tie to a creature of that strength, an encounter's difficulty in the system's
@@ -101,7 +114,7 @@ from gmshield_worker.backend.client import ClaimedJob, Outcome
 from gmshield_worker.lanes.answer import DOCUMENTS_CLOSE, DOCUMENTS_OPEN, PARTY_RULE, AnswerJob
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models.chat import chat_model
-from gmshield_worker.models.output import Usage, new_call_id
+from gmshield_worker.models.output import MODEL_TIER, OWN_TIER, TierMark, Usage, new_call_id
 from gmshield_worker.models.structured import structured_call
 from gmshield_worker.retrieval import search
 
@@ -278,6 +291,17 @@ class DraftJob(AnswerJob):
         """The system message for this input: a draft's (`draft_prompt`)."""
         return draft_prompt(model_knowledge, history, party, summary)
 
+    def own_marker(self, checked: search.QuestionInput) -> bool:
+        """Internal contract 1.38.0: a draft's model is never given the own-content marker: the worker marks a written
+        draft itself (`closing`), so a `[[tier:own]]` in the model's output is removed and marks nothing."""
+        del checked
+        return False
+
+    def closing(self, checked: search.QuestionInput, text: str, marks: Sequence[TierMark]) -> Sequence[TierMark]:
+        """Internal contract 1.38.0: the own-content mark of a written draft (`own_content_mark`), only for an input
+        that carries `ownContent`."""
+        return own_content_mark(text, marks) if checked.own_content else ()
+
     def sources(self, job: ClaimedJob, checked: search.QuestionInput, log: TraceLog) -> search.Sources:
         """Story 7.3: the answer's sources, then the guidance pass (`search.find_guidance` with `GUIDANCE_QUERY`) merged
         into them under the same scope and grant. A guidance pass that fails is logged (`GUIDANCE_UNAVAILABLE`, its
@@ -320,6 +344,40 @@ class DraftJob(AnswerJob):
         return _propose(
             job, checked, model=proposal_model, text=text, cancel=cancel, log=log, area=self.proposal_area()
         )
+
+
+# ---- Internal contract 1.38.0: the own-content mark
+
+# The longest run of spaces before a Markdown heading's `#`, and the most `#` a heading has.
+_HEADING_INDENT = 3
+_HEADING_LEVELS = 6
+
+
+def _is_heading(line: str) -> bool:
+    """Whether a line is a Markdown heading: at most three spaces, one to six `#`, a blank, then some text. Plain
+    string steps, no pattern."""
+    body = line.lstrip(" ")
+    if len(line) - len(body) > _HEADING_INDENT:
+        return False
+    title = body.lstrip("#")
+    level = len(body) - len(title)
+    return 1 <= level <= _HEADING_LEVELS and title[:1] in (" ", "\t") and bool(title.strip())
+
+
+def written_draft(text: str) -> bool:
+    """Whether `text` is a written draft and not the one sentence saying that nothing fits: it holds a Markdown
+    heading line. `DRAFT_PROMPT` starts a draft with a heading and gives the nothing-fits sentence none."""
+    return any(_is_heading(line) for line in text.splitlines())
+
+
+def own_content_mark(text: str, marks: Sequence[TierMark]) -> tuple[TierMark, ...]:
+    """The tier mark of the GM's own content for a draft's text as the GM was sent it: `TierMark(OWN_TIER, 0)` when
+    its draft part is a written draft (`written_draft`), none otherwise. The draft part is the text before the first
+    `MODEL_TIER` mark among `marks`: the paragraph that mark opens is the model's knowledge, labelled as such, never
+    the GM's content, so a text that is only that paragraph gets no mark."""
+    model_parts = [mark.offset for mark in marks if mark.tier == MODEL_TIER]
+    drafted = text[: min(model_parts)] if model_parts else text
+    return (TierMark(OWN_TIER, 0),) if written_draft(drafted) else ()
 
 
 # ---- Story 5.3 part B: the proposal

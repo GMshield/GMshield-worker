@@ -293,7 +293,10 @@ class QuestionInput:
     conversation's running summary of the turns older than `history` (None for none), the turns older than `history`
     that it does not cover yet, oldest first, and the token a new summary is reported with (None when there is nothing
     to fold); all three absent from an older backend's input, they are None, none and None. A turn is in at most one
-    of `history`, `unsummarized` and the summary. Retrieval reads `question` alone."""
+    of `history`, `unsummarized` and the summary. `own_content` (contract 1.38.0) is whether the backend takes a
+    `tier` event of the word `own` (a part that holds the GM's own content): absent from an older backend's input, it
+    is false, and no such event is ever posted (that backend would refuse the batch). Retrieval reads `question`
+    alone."""
 
     owner: str
     tiers: tuple[TierScope, ...]
@@ -308,6 +311,7 @@ class QuestionInput:
     rule: Rule | None = field(default=None, repr=False)
     content: Rule | None = field(default=None, repr=False)
     summary: str | None = field(default=None, repr=False)
+    own_content: bool = False
     unsummarized: tuple[EarlierTurn, ...] = field(default=(), repr=False)
     summary_through: str | None = field(default=None, repr=False)
 
@@ -483,6 +487,14 @@ def _summary_through(value: object) -> str | None:
     return value
 
 
+def _switch(raw: dict[str, Any], key: str) -> bool:
+    """An optional boolean of the input: false when absent; `InputInvalid` for anything that is not a boolean."""
+    value = raw.get(key, False)
+    if not isinstance(value, bool):
+        raise InputInvalid
+    return value
+
+
 def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionInput:
     """The question input, checked; `InputInvalid` otherwise. With `field="query"` (Story 3.9) it is the backend's
     search input instead: the same shape, its text (1 to `MAX_QUERY` code points) under `query`, kept as `question`;
@@ -498,7 +510,8 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
     `history` and no `party`. Contract 1.37.0: only a question input may carry `summary`, `unsummarized` and
     `summaryThrough`, each checked as `history` is (a value that is not the backend's refuses the input); each is
     optional, since an older backend sends none. A token without turns, or turns without a token, is not refused: the
-    turns are still context, and nothing is folded (`lanes.summary`)."""
+    turns are still context, and nothing is folded (`lanes.summary`). Contract 1.38.0: any input may carry
+    `ownContent`, a boolean (anything else refuses the input); only a question input's is ever read."""
     if field not in ("question", "query", "rule", "content"):
         raise ValueError(field)
     rule = _rule(raw.get(field)) if field in ("rule", "content") else None
@@ -515,9 +528,8 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
         raise InputInvalid from error
     if len(key) != KEY_BYTES:
         raise InputInvalid
-    model_knowledge = raw.get("modelKnowledge", False)
-    if not isinstance(model_knowledge, bool):
-        raise InputInvalid
+    model_knowledge = _switch(raw, "modelKnowledge")
+    own_content = _switch(raw, "ownContent")
     if field != "question" and "history" in raw:
         raise InputInvalid
     if field not in ("query", "content") and "recordType" in raw:
@@ -547,6 +559,7 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
         summary=_summary(raw.get("summary")),
         unsummarized=_history(raw["unsummarized"], MAX_UNSUMMARIZED) if "unsummarized" in raw else (),
         summary_through=_summary_through(raw.get("summaryThrough")),
+        own_content=own_content,
     )
 
 

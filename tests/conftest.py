@@ -60,6 +60,13 @@ from 0, and no other field, else 400 `job.events_invalid`, as the backend does. 
 tier word may be `model`. Unlike the backend, the stand-in keeps a `model` mark whatever the input's `modelKnowledge`,
 so a test sees every mark the worker posts.
 
+Since contract 1.38.0 the tier word may be `own` (a part that holds the GM's own content), but only for a job whose
+input carries `ownContent: true`: for any other job the stand-in answers 400 `job.events_invalid`, as a backend before
+1.38.0 does, so a worker that posts the word to such a backend fails its test. `silent(job_id)` is the backend's rule
+for a turn that ended `done` and was not stopped (`TurnEvents.silent`): no citation stored, no `model` mark with the
+input's `modelKnowledge` on, and no `own` mark. The stand-in keeps every citation the worker posts (the backend drops
+one out of scope), so a test of the rule cites only what the job was handed.
+
 Since contract 1.17.0 (Story 4.2) a done `ingestion` outcome may name next `records` steps over the passages of their
 pages (`input: "passages"`, only with the passages that report carries), and a records step's report must carry
 `records` (and no other step's may): each a type of its claim input's `recordTypes`, a non-blank name, name/value
@@ -199,6 +206,16 @@ class StandIn:
     released: threading.Event = field(default_factory=threading.Event)
     recipe_statements: list[str] = field(default_factory=list)
     recipe_status: int | None = None
+
+    def silent(self, job_id: str) -> bool:
+        """The backend's rule (`TurnEvents.silent`) for this job's turn once it ended `done` and was not stopped: true
+        exactly when no citation was stored, no `model` mark with the input's `modelKnowledge` on, and (contract
+        1.38.0) no `own` mark."""
+        events = [event for batch in self.batches.get(job_id, []) for event in batch["events"]]
+        tiers = {event["tier"] for event in events if event["type"] == "tier"}
+        referenced = any(event["type"] == "citation" for event in events)
+        model_part = self.jobs[job_id].input.get("modelKnowledge") is True and "model" in tiers
+        return not referenced and not model_part and OWN_TIER_WORD not in tiers
 
     def offer(
         self,
@@ -425,9 +442,11 @@ def _records(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
 
 EVENT_TYPES = ("delta", "citation", "tier")
 TIER_WORDS = ("campaign", "system", "other", "model")
+# Contract 1.38.0: the tier word of the GM's own content, taken only from a job whose input carries `ownContent`.
+OWN_TIER_WORD = "own"
 
 
-def _events_valid(body: dict[str, Any]) -> bool:
+def _events_valid(body: dict[str, Any], own_content: bool = False) -> bool:
     events, usage = body.get("events"), body.get("usage") or []
     if type(body.get("batch")) is not int or body["batch"] < 1 or not isinstance(events, list) or len(events) > 500:
         return False
@@ -443,7 +462,7 @@ def _events_valid(body: dict[str, Any]) -> bool:
         ):
             return False
         if event["type"] == "tier" and not (
-            event.get("tier") in TIER_WORDS
+            (event.get("tier") in TIER_WORDS or (own_content and event.get("tier") == OWN_TIER_WORD))
             and type(event.get("offset")) is int
             and event["offset"] >= 0
             and set(event) == {"type", "tier", "offset"}
@@ -465,7 +484,7 @@ def _events(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
             state.events_failures -= 1
         return problem(state.events_status, "server.unavailable" if state.events_status >= 500 else "job.refused")
     request = json.loads(body)
-    if not _events_valid(request):
+    if not _events_valid(request, job.input.get("ownContent") is True):
         return problem(400, "job.events_invalid")
     stored = state.batches.setdefault(job.job_id, [])
     if state.stop_after is not None and len(stored) >= state.stop_after:

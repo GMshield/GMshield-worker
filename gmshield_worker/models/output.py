@@ -12,7 +12,11 @@ hands its events, in order, to `emit`:
   (the sources disagree); the offset is where the marker stood. Only a tier of a passage handed to the model
   (`CitationMarkers.give_tiers`, copied from the backend's label, never worked out here) is kept: any other word is
   removed and marks nothing. Story 3.8: `model` (`MODEL_TIER`) opens a part from the model's own knowledge, and is
-  given only when the turn's model knowledge is on; otherwise a `[[tier:model]]` is removed like any other word;
+  given only when the turn's model knowledge is on; otherwise a `[[tier:model]]` is removed like any other word.
+  Internal contract 1.38.0: `own` (`OWN_TIER`) opens a part that holds the GM's own content (what the GM stated or
+  dictated, written with no source). It is given only to an answer whose input says the backend takes it and carries
+  earlier turns (`lanes.answer`); a draft is never given it and gets its mark from the worker's own check of the text
+  it wrote (`lanes.draft.own_content_mark`). Anywhere else a `[[tier:own]]` is removed like any other word;
 - `Usage(call_id, response_id, input, cache_read, cache_write, output, reasoning, estimated)`, once per call, from the
   model's `usage_metadata`. Input includes the cache reads and writes, output includes the reasoning, as LangChain
   counts them. A call stopped before the provider sent its usage reports an estimate instead (`estimated=True`, Story
@@ -75,6 +79,9 @@ _MARKER_ID = re.compile(r"[A-Za-z0-9-]{1,64}", re.ASCII)
 TIER_PREFIX = "tier:"
 # Story 3.8: the tier word of a part from the model's own knowledge, never a passage's tier.
 MODEL_TIER = "model"
+# Internal contract 1.38.0: the tier word of a part that holds the GM's own content, never a passage's tier and never
+# the model's knowledge.
+OWN_TIER = "own"
 _TIER_MARKER = re.compile(r"tier:([a-z]{1,16})", re.ASCII | re.IGNORECASE)
 # What may still become a marker once more text arrives: the id (or the tier marker) so far, and perhaps the first
 # closing bracket.
@@ -112,8 +119,9 @@ class Citation:
 
 @dataclass(frozen=True)
 class TierMark:
-    """A handed passage's tier (Story 3.7), or `model` (Story 3.8): that tier's version of the answer, or the model's
-    own knowledge, starts at this code-point offset of the display text."""
+    """A handed passage's tier (Story 3.7), `model` (Story 3.8) or `own` (contract 1.38.0): that tier's version of the
+    answer, the model's own knowledge, or a part that holds the GM's own content starts at this code-point offset of
+    the display text."""
 
     tier: str
     offset: int
@@ -182,8 +190,9 @@ class CitationMarkers:
                 self._records.add(passage_id.lower())
 
     def give_tiers(self, tiers: Iterable[str]) -> None:
-        """The tiers of the passages handed to the model, as the backend labelled them, and `MODEL_TIER` when the
-        turn's model knowledge is on: only these may be marked."""
+        """The tiers of the passages handed to the model, as the backend labelled them, `MODEL_TIER` when the turn's
+        model knowledge is on and `OWN_TIER` when the answer may say what the GM stated earlier: only these may be
+        marked."""
         self._tiers.update(tier.lower() for tier in tiers)
 
     def feed(self, text: str) -> list[StreamedEvent]:

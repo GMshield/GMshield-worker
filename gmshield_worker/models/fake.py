@@ -63,6 +63,13 @@ The GM's own content: when a draft's system message holds the rules on it (`OWN_
 holds that text as one uncited line (`OWN_FIELD`) before its cited fields, and is written with no id too: content the
 GM states is drafted whatever the search found. Without the line a draft is as before.
 
+What the GM said earlier (internal contract 1.38.0): when an answer's system message names the own-content marker
+(`SAID_MARKER`, which only `lanes.answer.HISTORY_RULE` writes there, so only with earlier turns) and the question (the
+`<question>` element, never an earlier turn) holds a `fake:said <text>` line (`SAID`), the answer holds one more
+paragraph opened by `SAID_MARKER`, uncited, with that text (`SAID_LEAD`), after everything drawn from the sources and
+before the model paragraph. Without the marker in the system message, or without the line, an answer is as before; a
+draft never writes it.
+
 Story 7.3: when a draft's system message holds the fit rules (`FIT_MARKER`, the words that open them in
 `lanes.draft.DRAFT_PROMPT`) and the request (the `<question>` element) asks for loot or an encounter (`_FIT_REQUEST`: a
 word such as saque, tesouro, loot, treasure, encontro or encounter), the draft is fitted (`fit_text`): after its fields,
@@ -221,6 +228,13 @@ OWN_MARKER = "The GM's own content is what the request itself states"
 OWN = "fake:own"
 _OWN_LINE = re.compile(r"fake:own[ \t]+([^\s<][^\n<]{0,499})")
 OWN_FIELD = "- Do mestre: "
+# Internal contract 1.38.0: the marker `lanes.answer.HISTORY_RULE` names for what the GM stated earlier
+# (`lanes.answer.OWN_MARKER`), the line of the question that asks the fake for such a paragraph (the same linear shape)
+# and the paragraph's opening words.
+SAID_MARKER = "[[tier:own]]"
+SAID = "fake:said"
+_SAID_LINE = re.compile(r"fake:said[ \t]+([^\s<][^\n<]{0,499})")
+SAID_LEAD = "Você disse antes nesta conversa, e não vem das fontes: "
 # Story 4.4: the line that asks the fake for one proposal, which quotes the line itself (the same linear shape).
 PROPOSAL = "fake:proposal"
 _PROPOSAL_LINE = re.compile(r"fake:proposal[ \t]+(record_type|term)[ \t]+([^\s<][^\n<]{0,119})")
@@ -423,6 +437,16 @@ def stated_content(system: str, asked: str) -> str | None:
     return html.unescape(line.group(1).strip()) if line is not None else None
 
 
+def said_earlier(system: str, asked: str) -> str | None:
+    """What the GM said earlier, for this answer (internal contract 1.38.0): the text of the question's `fake:said`
+    line when the system message names `SAID_MARKER`; None otherwise."""
+    if SAID_MARKER not in system:
+        return None
+    request = _QUESTION.search(asked)
+    line = _SAID_LINE.search(request.group(1)) if request is not None else None
+    return html.unescape(line.group(1).strip()) if line is not None else None
+
+
 def fake_query(text: str) -> dict[str, Any]:
     """The fake's standalone search query, as the module says: the rest of the question's `fake:search` line as the
     query, else the question as standing alone."""
@@ -485,16 +509,30 @@ def fake_advice(text: str) -> dict[str, Any]:
 
 
 def answer_text(
-    provider: str, ids: Sequence[str], tiers: Mapping[str, str] | None = None, *, model_knowledge: bool = False
+    provider: str,
+    ids: Sequence[str],
+    tiers: Mapping[str, str] | None = None,
+    *,
+    model_knowledge: bool = False,
+    said: str | None = None,
 ) -> str:
     """The fake's answer: one cited statement per id, or the sources-are-silent sentence without any. With the ids of
     more than one tier (`tiers`: id to tier), one paragraph per tier in tier order, each opened by its tier marker.
-    With `model_knowledge`, a last paragraph opened by `MODEL_MARKER`, uncited; with no id, only that paragraph."""
+    With `model_knowledge`, a last paragraph opened by `MODEL_MARKER`, uncited; with no id, only that paragraph. With
+    `said` (from `said_earlier`), a paragraph opened by `SAID_MARKER` with `SAID_LEAD` and that text, uncited, after
+    what the sources say (the sources-are-silent sentence without any id) and before the model paragraph."""
     model = f"{MODEL_MARKER}Conhecimento do modelo simulado ({provider}): em geral, a regra vale assim."
-    if not ids:
-        return model if model_knowledge else f"Resposta simulada ({provider}): as fontes não dizem nada sobre isso."
-    sourced = _sourced_text(provider, ids, tiers)
-    return f"{sourced}\n\n{model}" if model_knowledge else sourced
+    silent = f"Resposta simulada ({provider}): as fontes não dizem nada sobre isso."
+    sourced = _sourced_text(provider, ids, tiers) if ids else None
+    if said is None:
+        if sourced is None:
+            return model if model_knowledge else silent
+        return f"{sourced}\n\n{model}" if model_knowledge else sourced
+    own = f"{SAID_MARKER}{SAID_LEAD}{said}"
+    parts = [sourced or silent, own]
+    if model_knowledge:
+        parts.append(model)
+    return "\n\n".join(parts)
 
 
 def draft_model_paragraph(provider: str) -> str:
@@ -706,7 +744,8 @@ class FakeChatModel(BaseChatModel):
             own = stated_content(system, asked)
             text = draft_text(self.provider, cited, model_knowledge=model_knowledge, fit=fit, own=own)
         else:
-            text = answer_text(self.provider, cited, tiers, model_knowledge=model_knowledge)
+            said = said_earlier(system, asked)
+            text = answer_text(self.provider, cited, tiers, model_knowledge=model_knowledge, said=said)
         if REFUSAL in asked:
             text, stop_reason = "", "refusal" if anthropic else "content_filter"
         elif TRUNCATED in asked:
