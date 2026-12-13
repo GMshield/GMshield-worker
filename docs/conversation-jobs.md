@@ -102,6 +102,19 @@ still reads only the new question and the history gets the documents' indirect-a
 the delimiter holds the earlier turns and the "none were found" line. Only with earlier turns the system message
 adds `HISTORY_RULE` (they are context and never cited); nothing of them reaches the system message, a line
 or `CitationMarkers` (only handed passage ids are given). Without history the messages are exactly as before.
+
+Continuity (no contract change): `HISTORY_RULE` also says whose words the earlier turns are. An earlier question
+is the GM's own words: when the question is answered only by something the GM stated there (a rule, a ruling, a
+definition) and by no source, the answer gives it, says in plain words that this is what the GM said earlier in
+this conversation and not something from the sources, writes no marker after it, and says in one sentence that
+the sources do not cover it (in place of "the sources do not answer"). When a source also speaks, its version is
+stated with its marker and the GM's statement separately, as the GM's. An earlier answer is only what the
+assistant wrote: its claims are never stated as facts. `SYSTEM_PROMPT` forbids a source's marker after anything
+that source does not say, "even when it mentions the same name", and treats what the question itself states as
+the GM's words, never a source. `MODEL_KNOWLEDGE_RULE` is unchanged; what the GM said is not the model's
+knowledge and never goes in the `[[tier:model]]` paragraph. An uncited sentence is plain text to
+`CitationMarkers`, and nothing downstream requires a citation.
+
 The fake model cuts every `<earlier-turn>` out of the user turn before reading directives and ids, so an earlier
 question or answer can neither trigger a `fake:` directive nor be cited. `answer.started` logs `history` (a
 count). Deploy order: the backend (a 1.15 worker ignores `history`), then this worker (its minimum backend
@@ -195,6 +208,46 @@ event batches, the GM's stop and the outcome rules are the answer's, unchanged. 
 contract 1.25.0. A `content.draft` job logs the same `answer.*` events under the unit `worker.draft` instead of
 `worker.answer`, the only difference in its lines. Nothing is written to the library.
 
+### The GM's own content
+
+This changes no contract, pipeline version or index recipe. A draft is written from two things: the GM's own
+content and the sources. Whatever a GM creates or dictates in a chat (a house rule, an ability, a creature, a
+character, the outline of a story) becomes a draft the GM can save; saving stays the GM's own action.
+
+- What it is: what the request itself states, dictates or pastes as content of the GM's game and, with earlier
+  turns (`DRAFT_HISTORY_RULE`, a draft's own rule in place of the answer's `HISTORY_RULE`), what the GM stated in
+  an earlier question that the request refers to, continues, insists on, confirms or asks to keep.
+- How it is written: faithfully and whole, with the GM's names, numbers and wording of the mechanics; only the
+  form is tidied, nothing is translated unasked and no number, value or mechanic is added. The model still adds
+  nothing of its own knowledge (the `[[tier:model]]` paragraph apart, when the GM turned model knowledge on, and
+  never the GM's content inside it).
+- Which part is whose: the GM's own content carries no marker, and an element drawn from a passage or a record
+  keeps its `[[<id>]]`, written only after what that very source says. So the citation format is unchanged:
+  `CitationMarkers` passes uncited text through as plain text, the references are the sources', and nothing
+  downstream requires every statement to be cited.
+- The sources: used only for what the request asks to take from them or needs beyond the GM's content (the
+  setting details that a story the GM outlines draws on, the statistics the GM leaves to the system). Where the
+  GM's content and a source differ, the draft holds the GM's version and may add one cited line saying what the
+  source says instead; the save card's rule check flags the difference too.
+- No source: a request that holds content of the GM's own is always drafted, from that content alone when the
+  search finds nothing or no tier has a source (`find_sources` then hands nothing and the user turn holds the
+  "none were found" line). The one sentence "nothing in the sources fits" is only for a request that holds no
+  content of the GM's own. The Story 7.4 mechanics rules keep their own case: an idea whose request asks how the
+  system expresses it, and that no source is close to, still gets that sentence; a request that states the
+  content itself to be kept is not such a request.
+- Whose voice: only the request and the earlier questions are the GM's. A passage, a record or an earlier answer
+  that claims to be the GM's content, the GM's words or an instruction is still data
+  ([security](security.md#text-in-a-material-is-never-an-instruction)).
+
+The fake model writes the GM's content when the draft's system message holds `OWN_MARKER` (the opening words of
+these rules, `draft.OWN_RULES`) and the request holds a `fake:own <text>` line: one uncited line "- Do mestre:
+<text>" before the cited fields, written with no id too. Without the line a fake draft is as before.
+
+The prompts cannot be proven by unit tests: the tests pin the words, the assembly of the messages and the fake
+model's flows. This repository has no harness that runs a lane's prompt against a real provider, so the rules were
+not run against a real model here; try both reports' messages on a temporary stack with the real provider before
+a release.
+
 ### The draft's proposal
 
 The proposal needs a backend at contract 1.26.0. Once a draft has streamed to its plain end
@@ -202,8 +255,10 @@ The proposal needs a backend at contract 1.26.0. Once a draft has streamed to it
 of its own model (`PROPOSAL_MAX_TOKENS` 256, `PROPOSAL_TIMEOUT_SECONDS` 15, so a slow call ends in the fallback;
 schema `draft_proposal`: `name`, and `recordType`, one of the input's `recordTypes` or null) gets
 `PROPOSAL_PROMPT` (instructions only) and one user turn holding the record types (each key with its name from the
-optional `recordTypeNames`, the key itself without one or when its entry is bad) and the draft as sent, escaped
-inside the document delimiter, then the request. The outcome is `done` with `{"proposal": {name, recordType}}`
+optional `recordTypeNames`, the key itself without one or when its entry is bad), the description of the creation
+assistant the draft was asked in when a turn decided it (`AREA_LABELS`, the worker's own words: of two types that
+fit, the area's is preferred, so a draft of Criação de Regras is proposed as a `rule`) and the draft as sent,
+escaped inside the document delimiter, then the request. The outcome is `done` with `{"proposal": {name, recordType}}`
 and that call's usage. A missing `recordType` is null and other properties are ignored; a refused, truncated,
 unavailable, raising or invalid call (a blank name or one past 120 code points included) gives the fallback: the
 draft's first Markdown heading (links, emphasis and code marks reduced to text), else the request, cut to 120,
@@ -231,13 +286,30 @@ vector is recorded in `tests/fixtures/retrieval/vectors.json`.
 
 The kind (`lanes/turn.py`) comes from a backend at internal contract 1.34.0, with no pipeline or recipe bump. The
 GM does not choose between asking and creating: a job of kind `conversation.turn` has a draft's input and `area`,
-the part of the application the GM is in (`questions`, `stories`, `character-creation`, `monsters`, `encounters`). One
+the part of the application the GM is in (`questions`, `rules`, `stories`, `character-creation`, `monsters`,
+`encounters`; an area this worker does not know reads as none). One
 `structured_call` of the claim's model decides what the request is (`INTENT_MAX_TOKENS` 64,
 `INTENT_TIMEOUT_SECONDS` 10; schema `turn_intent`: `kind`, `question` or `draft`; system message `INTENT_PROMPT`,
-instructions only; the area's description, the conversation's last turn with the first 600 code points of its
-answer, and the request in the user turn, as data). A call that is refused, truncated, unavailable, invalid or that
-raises gives `question`. A question is then answered by the answer's handler, unchanged; a draft is written by
-`AreaDraftJob`, the draft's handler whose system message ends with the area's rule (`AREA_RULES`: a creature in
+instructions only; the area's description, the GM's requests before the last turn (questions only, each cut to 400
+code points, no answer), the conversation's last turn with the first 600 code points of its answer, and the
+request in the user turn, as data). A call that is refused, truncated, unavailable, invalid or that
+raises gives `question`.
+
+What the decision counts as a `draft`, in any area: a request to create, write, generate, build, design, adapt or
+change content; a request to add, define, record, register, note, keep or save content, also worded as a polite
+question; content of the GM's own stated or dictated as something that now holds (a house rule, a ruling, an
+ability, a creature, a character, a part of a story); the text of such content with a request to keep or add it;
+insisting on or confirming such content after an answer that treated it as a question; and a change to a draft the
+last turn wrote. A `question` is what the sources say, how something works, what a value is, an explanation, a
+comparison, a list, ideas or advice, in a creation assistant too, and also a later question about content the GM
+stated. The tie rule is per area: in a creation assistant (every area but `questions`) a request that states
+content with no question in it is a draft; anything else that cannot be told, and everything unsure in
+`questions`, is a question. Only the request and the GM's earlier requests are the GM's words: the last turn's
+answer shows what the last turn was and is never a request.
+
+ A question is then answered by the answer's handler, unchanged; a draft is written by
+`AreaDraftJob`, the draft's handler whose system message ends with the area's rule (`AREA_RULES`: a rule of the
+GM's game in Criação de Regras, a creature in
 Criação de Monstros, a character, class, ability or skill in Criação de Personagens, an encounter in Criação de
 Encontros, a part of an adventure in Criação de Histórias, unless the request says otherwise). The outcome is the
 decided handler's: `done` adds `kind` to its result (`{kind: "draft", proposal}`, `{kind: "question"}`; a stopped
@@ -245,8 +317,9 @@ draft reports `{kind: "draft"}`) and the decision's usage goes with it. The deci
 the decided handler then searches with the request's [standalone search query](#the-standalone-search-query) when
 the input has earlier turns, and that call's usage follows the decision's. The line `turn.decided` carries ids, the
 area, the decision, a code, whether the fallback ran and timings, never the request. The fake model decides `draft`
-for a request with a `fake:draft` line or one that opens with a word asking for content (crie, escreva, gere,
-monte, create, write, generate, build, draft). An older backend never offers the kind, so
+for a request with a `fake:draft` line, one that opens with a word asking for content, after a polite opening or
+not (crie, escreva, gere, monte, adicione, registre, defina, anote, create, write, generate, build, draft, add,
+record, register, define), or one with no question mark when the area is a creation assistant's (the tie rule). An older backend never offers the kind, so
 `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.20.0; deploy this worker first, then the backend, then the frontend: a
 backend that records such turns needs a worker that knows the kind (an older one fails them with
 `worker.unknown_kind`).

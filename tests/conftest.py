@@ -75,7 +75,6 @@ import re
 import secrets
 import ssl
 import threading
-import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -187,6 +186,9 @@ class StandIn:
     terms: dict[str, Any] | None = None
     terms_status: int | None = None
     terms_delay: float = 0.0
+    # Set when the stand-in stops serving: a held-back answer (`terms_delay`) is let go at once, so a long delay never
+    # holds up a test's end or the caller's thread that still waits for it.
+    released: threading.Event = field(default_factory=threading.Event)
     recipe_statements: list[str] = field(default_factory=list)
     recipe_status: int | None = None
 
@@ -996,8 +998,8 @@ def _route(state: StandIn, method: str, path: str, headers: dict[str, str], body
     if method != "POST":
         return problem(404, "request.not_found")
     if path.endswith("/terms") and state.terms_delay > 0:
-        # Outside the lock, so the answer's other calls go on meanwhile.
-        time.sleep(state.terms_delay)
+        # Outside the lock, so the answer's other calls go on meanwhile. Ended early when the stand-in stops.
+        state.released.wait(state.terms_delay)
     with state.lock:
         return _jobs(state, path, headers, body)
 
@@ -1054,6 +1056,7 @@ def serving(state: StandIn, tls: ssl.SSLContext | None = None) -> Iterator[Stand
     try:
         yield state
     finally:
+        state.released.set()
         server.shutdown()
         server.server_close()
 

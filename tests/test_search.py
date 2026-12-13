@@ -1941,6 +1941,11 @@ def serve_srd_records(stand_in: StandIn, lib: SrdRecords) -> None:
         )
 
 
+# How long the stand-in holds back a terms answer that must come late: several seconds, so that "the search did not
+# wait for it" is not a race against the rest of the search on a slow machine.
+LATE_TERMS_SECONDS = 10.0
+
+
 def resolved_sources(
     stand_in: StandIn, spy: Spy, text: str, tiers: list[dict[str, Any]], *, resolver: bool = True, budget: float = 5.0
 ) -> search.Sources:
@@ -2087,7 +2092,9 @@ def test_a_resolution_that_gives_nothing_leaves_the_queries_and_the_sources_exac
         stand_in.terms = {"recordTypes": ["Not A Key"], "names": ["x"], "records": []}
     elif case == "late":
         stand_in.terms = {"recordTypes": ["spell"], "names": ["Fireball"], "records": []}
-        stand_in.terms_delay = 0.5
+        # Far longer than the budget and than the rest of the search on a loaded machine (the stand-in lets the
+        # held-back answer go when the test ends): the bound below is no race.
+        stand_in.terms_delay = LATE_TERMS_SECONDS
     before = len(srd_records.spy.queries)
 
     started = time.monotonic()
@@ -2110,7 +2117,7 @@ def test_a_resolution_that_gives_nothing_leaves_the_queries_and_the_sources_exac
         assert unavailable[0]["level"] == "WARN"
     if case == "late":
         # Not waited for past the budget: the answer goes on without it, and the budget waited is its time.
-        assert took < 0.5
+        assert took < LATE_TERMS_SECONDS
         assert unavailable[0]["reason"] == "timeout"
         assert done["termsSeconds"] == unavailable[0]["termsSeconds"] == 0.2
 
@@ -2229,9 +2236,11 @@ def test_terms_seconds_is_the_term_calls_own_time(
 ) -> None:
     serve_srd_records(stand_in, srd_records)
     stand_in.terms = {"recordTypes": [], "names": [], "records": []}
-    stand_in.terms_delay = 0.3
+    stand_in.terms_delay = 1.0
 
+    started = time.monotonic()
     resolved_sources(stand_in, srd_records.spy, QUESTIONS["q-pt-falling"].question, [tier("system", [SRD])])
+    took = time.monotonic() - started
 
     lines = log_lines(capsys.readouterr().out)
     done = [line for line in lines if line["event"] == "retrieval.search_done"][-1]
@@ -2239,11 +2248,12 @@ def test_terms_seconds_is_the_term_calls_own_time(
     seconds = done["termsSeconds"]
     assert isinstance(seconds, float)
     assert seconds == resolved["termsSeconds"]
-    assert 0.3 <= seconds < 1.0
-    # The embedding (recorded, instant) is timed on its own.
+    # No fixed upper bound (a loaded machine is slow): the call held back for the delay, within the search's own time.
+    assert 1.0 <= seconds <= took
+    # The embedding (recorded, instant) is timed on its own: it does not hold the delay.
     embed = done["embedSeconds"]
     assert isinstance(embed, float)
-    assert embed < 0.3
+    assert embed < 1.0
 
 
 # --- Story 5.5 part A: an artifact overrides a system record

@@ -107,8 +107,8 @@ model into a query that stands alone, for the search only; the answer still gets
 | Job kind | What the GM gets |
 |---|---|
 | `question.answer` | a streamed answer drawn from the library, with a citation after each statement |
-| `content.draft` | a draft of new content (a creature, an encounter, a character, an item) from the campaign's sources |
-| `conversation.turn` | the worker decides whether the request is a question or a draft, then runs it |
+| `content.draft` | a draft of new content (a rule, a creature, an encounter, a character, an item, a part of a story) from what the GM states or dictates, uncited, and from the campaign's sources, cited |
+| `conversation.turn` | the worker decides whether the request is a question or a draft (content the GM asks for, dictates or asks to keep, in any area), then runs it |
 | `library.search` | the passages and records that match a search, with no model call |
 | `rule.check` | the rules in play that a new rule disagrees with |
 | `balance.check` | how a piece of content compares with content of the same level |
