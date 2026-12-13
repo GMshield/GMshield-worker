@@ -53,7 +53,8 @@ bound as structured output, the answer is one call of it: `{kind: "draft"}` when
 only, never an earlier turn) holds a `fake:draft` line or opens with a word that asks for content, after any polite
 opening such as "poderia" or "could you" (`_opens_a_request`: crie, escreva, gere, monte, adicione, registre, defina,
 anote, create, write, generate, build, draft, add, record, register, define); and, as the decision's tie rule says, when
-the user turn's `<area>` is a creation assistant's (`_CREATION_AREA`) and the request holds no question mark: there a
+the user turn's `<area>` is a creation assistant's (`_in_a_creation_area`) and the request holds no question mark: there
+a
 request that states content is a draft. Else `{kind: "question"}`. `fake:refusal` and `fake:truncated` give no call and
 their stop, as for the other schemas.
 
@@ -194,7 +195,26 @@ def _opens_a_request(asked: str) -> bool:
 
 
 # The area of a creation assistant in a decision's user turn, as `lanes.turn.AREA_LABELS` describes each of them.
-_CREATION_AREA = re.compile(r"<area>[^<]*creation assistant[^<]*</area>")
+# Plain string steps, not a regular expression: "[^<]*" before a literal is matched in more than one way, which
+# SonarQube refuses (S8786).
+_AREA_OPEN = "<area>"
+_AREA_CLOSE = "</area>"
+_CREATION_WORDS = "creation assistant"
+
+
+def _in_a_creation_area(text: str) -> bool:
+    """Whether an `<area>` element of `text` describes a creation assistant."""
+    start = text.find(_AREA_OPEN)
+    while start >= 0:
+        end = text.find(_AREA_CLOSE, start)
+        if end < 0:
+            return False
+        if _CREATION_WORDS in text[start + len(_AREA_OPEN) : end]:
+            return True
+        start = text.find(_AREA_OPEN, end)
+    return False
+
+
 # The GM's own content: the words that open its rules in a draft's system message (`lanes.draft.OWN_RULES`), the line of
 # the request that states content (the same linear shape as a record's line) and the draft's uncited line for it.
 OWN_MARKER = "The GM's own content is what the request itself states"
@@ -389,7 +409,7 @@ def fake_intent(text: str) -> dict[str, str]:
     requests = _QUESTION.findall(text)
     asked = html.unescape(requests[-1]) if requests else ""
     wanted = DRAFT_PROPOSAL in asked or _opens_a_request(asked)
-    stated = "?" not in asked and _CREATION_AREA.search(text) is not None
+    stated = "?" not in asked and _in_a_creation_area(text)
     return {"kind": "draft" if wanted or stated else "question"}
 
 
