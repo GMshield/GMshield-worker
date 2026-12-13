@@ -350,6 +350,11 @@ character, the outline of a story) becomes a draft the GM can save; saving stays
   setting details that a story the GM outlines draws on, the statistics the GM leaves to the system). Where the
   GM's content and a source differ, the draft holds the GM's version and may add one cited line saying what the
   source says instead; the save card's rule check flags the difference too.
+- A creature's statistics: one sentence of `DRAFT_PROMPT` asks, for a request for a creature or an adapted one, to
+  carry over every statistic the sources give it, not only those the request names. Its examples (armor class, hit
+  points, ability scores) hold only "where the game system has them", so no field is required of another system. The
+  search hands the whole entry for it
+  ([Different passages and whole sections](retrieval.md#different-passages-and-whole-sections)).
 - No source: a request that holds content of the GM's own is always drafted, from that content alone when the
   search finds nothing or no tier has a source (`find_sources` then hands nothing and the user turn holds the
   "none were found" line). The one sentence "nothing in the sources fits" is only for a request that holds no

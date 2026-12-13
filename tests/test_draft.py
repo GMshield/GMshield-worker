@@ -1054,12 +1054,13 @@ def test_goblin_loot_for_a_party_of_four_at_level_three_cites_the_guidance_the_s
     assert fake.NO_GUIDANCE not in text
     assert sorted(cited_after(events, text.index(fake.FIT_HEADING))) == GUIDANCE_IDS
     assert GOBLIN in [event["passageId"] for event in events if event["type"] == "citation"]
-    # The first pass alone never finds the guidance; the guidance pass reads it in one more call, nothing read twice.
+    # The first pass alone never hands over the guidance; the guidance pass reads it in one more call.
+    lines: list[dict[str, Any]] = [*log_lines(capsys.readouterr().out)]
     reads = [json.loads(item["body"])["ids"] for item in stand_in.requests if item["path"].endswith("/passages")]
     assert len(reads) == 2
-    assert not set(GUIDANCE_IDS) & set(reads[0])
+    first = next(line for line in lines if line["event"] == "retrieval.search_done")
+    assert not set(GUIDANCE_IDS) & set(first["ids"])
     assert sorted(reads[1]) == sorted(GUIDANCE_IDS)
-    lines = log_lines(capsys.readouterr().out)
     done = next(line for line in lines if line["event"] == "retrieval.guidance_done")
     assert done["added"] == 2
     assert isinstance(done["ids"], list)

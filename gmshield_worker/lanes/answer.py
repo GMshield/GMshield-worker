@@ -124,6 +124,7 @@ from gmshield_worker.models.providers import ModelChoice, ProviderUnavailable
 from gmshield_worker.retrieval import search
 from gmshield_worker.retrieval.embedding import QUESTION_TOO_LONG, Embedder
 from gmshield_worker.retrieval.indexing import StoreFactory
+from gmshield_worker.retrieval.sections import SectionReader
 from gmshield_worker.settings import ModelKeys
 
 KIND = "question.answer"
@@ -257,9 +258,11 @@ def system_prompt(model_knowledge: bool, history: bool = False, party: bool = Fa
     return " ".join(rules)
 
 
-class AnswerRoutes(search.PassageReader, search.RecordReader, search.TermResolver, EventPoster, Protocol):
-    """The internal API routes an answer uses: passages and records by id, its question's terms (Story 4.6) and event
-    batches (`backend.client.JobsApi`)."""
+class AnswerRoutes(
+    search.PassageReader, search.RecordReader, search.TermResolver, SectionReader, EventPoster, Protocol
+):
+    """The internal API routes an answer uses: passages and records by id, the sections of its passages (contract
+    1.39.0), its question's terms (Story 4.6) and event batches (`backend.client.JobsApi`)."""
 
 
 def record_block(item: search.HandedRecord, handed: frozenset[str] = frozenset()) -> str:
@@ -395,8 +398,8 @@ class AnswerJob:
         return ()
 
     def sources(self, job: ClaimedJob, checked: search.QuestionInput, log: TraceLog) -> search.Sources:
-        """The passages and records handed to the model (`search.find_sources`, terms and records included). Story 7.3:
-        a draft adds its guidance pass (`lanes.draft.DraftJob.sources`); an answer's are unchanged."""
+        """The passages and records handed to the model (`search.find_sources`, terms, sections and records included).
+        Story 7.3: a draft adds its guidance pass (`lanes.draft.DraftJob.sources`); an answer's are unchanged."""
         return search.find_sources(
             job,
             checked,
@@ -406,6 +409,7 @@ class AnswerJob:
             log=log,
             record_reader=self.api,
             resolver=self.api,
+            section_reader=self.api,
         )
 
     def __call__(self, job: ClaimedJob, cancel: threading.Event, /) -> Outcome:
