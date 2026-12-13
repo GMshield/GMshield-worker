@@ -244,7 +244,8 @@ FAR = [0.0, 1.0] + [0.0] * (embedding.DIMENSIONS - 2)
 
 def ollama(request: httpx.Request) -> httpx.Response:
     body = json.loads(request.content)
-    vectors = [FAR if text == embedding.query_input(draft.GUIDANCE_QUERY) else NEAR for text in body["input"]]
+    guidance = {embedding.query_input(query) for query in draft.GUIDANCE_QUERIES}
+    vectors = [FAR if text in guidance else NEAR for text in body["input"]]
     return httpx.Response(200, json={"model": body["model"], "embeddings": vectors})
 
 
@@ -409,3 +410,58 @@ def test_a_creatures_whole_statistics_are_asked_of_a_draft_without_requiring_any
     assert "carry over every statistic the sources give that creature" in prompt
     assert "where the game system has them" in prompt
     assert "When the request is for a creature" not in answer.SYSTEM_PROMPT
+
+
+def test_pieces_an_earlier_pass_handed_over_are_neither_added_nor_paid_for() -> None:
+    section = [piece("stats", "s" * 700), piece("traits", "t" * 200), piece("actions")]
+    assert ids_of(sections.expand([piece("actions")], {"actions": section}, budget=300).passages) == ["actions"]
+    expanded = sections.expand([piece("actions")], {"actions": section}, budget=300, held={"stats"})
+    assert ids_of(expanded.passages) == ["traits", "actions"]
+    assert (expanded.added_text, expanded.left_out) == (200, 0)
+
+
+@pytest.mark.parametrize("length", [100, search.GUIDANCE_SECTION_BUDGET + 1])
+def test_a_planned_search_hands_over_the_whole_entry_once_within_its_budget_and_no_twins_text(
+    stand_in: StandIn, monsters: QdrantClient, length: int
+) -> None:
+    stand_in.sections = [[STATS, SKILLS, TRAITS, ACTIONS]]
+    job = claimed(stand_in, draft.KIND)
+    # The piece the search itself does not find: one past the budget is left out, and what was found stays.
+    stand_in.passages[SKILLS] = StandInPassage(BOOK, "s" * length, TROLL[SKILLS][1], 1)
+    api = JobsApi(stand_in.url, CREDENTIAL)
+
+    @contextmanager
+    def opened() -> Iterator[store.PassageStore]:
+        yield store.PassageStore(monsters)
+
+    embedder = embedding.Embedder("http://stand-in-ollama:11434", transport=httpx.MockTransport(ollama))
+    # The draft's own search gave the statistics and the first part of the lore.
+    found = search.Sources(
+        [
+            search.Handed(STATS, "system", 1, STAT_TEXT, TROLL[STATS][1]),
+            search.Handed(OTHERS[0], "system", 2, "Troll lore, part 0.", ["Lore", "0"]),
+        ]
+    )
+
+    sources = search.find_guidance(
+        job,
+        search.question_input(job.input),
+        ASKED,
+        found,
+        embedder=embedder,
+        stores=opened,
+        reader=api,
+        log=TraceLog("test", job.trace_id),
+        section_reader=api,
+    )
+
+    handed = [item.passage_id for item in sources.passages]
+    assert handed[:2] == [STATS, OTHERS[0]]
+    # A section is completed whole or not at all, and what the search itself found stays either way.
+    whole = length <= search.GUIDANCE_SECTION_BUDGET
+    assert ({SKILLS, TRAITS, ACTIONS} <= set(handed)) is whole
+    assert {TRAITS, ACTIONS} & set(handed)
+    assert (SKILLS in handed) is whole
+    assert len(handed) == len(set(handed))
+    texts = [item.text for item in sources.passages]
+    assert len(texts) == len(set(texts))
