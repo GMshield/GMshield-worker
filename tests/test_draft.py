@@ -169,7 +169,7 @@ def test_the_draft_prompt_asks_for_a_cited_markdown_draft_from_the_sources_alone
         "[[<record id>]]",
         "use the campaign tier's version only and offer no alternative",
         "Write no [[tier:...]] marker",
-        "language of the request",
+        "Write in the language that the request's own words are in",
         "If the request holds no content of the GM's own and nothing in the sources fits the request, say in one "
         "sentence that you found nothing for it in the sources, and add nothing else",
     ):
@@ -1018,7 +1018,9 @@ def test_the_fit_rules_are_instructions_only_with_no_digit_and_open_with_the_fak
         "for any other request, ignore them",
         "use only items that the sources tie to a creature of that strength",
         "its challenge, level or tier, as the system names it",
-        "never an item above that strength",
+        "to the party's level, and never an item above what they give",
+        "the encounter's difficulty is the lowest one whose amount the sum does not pass",
+        "comes as near as it can to the amount of the one asked for, without passing it",
         "the system's own difficulty label",
         "the system's own difficulty rule as the sources give it",
         "the party's size and level in the user's message",
@@ -1755,6 +1757,37 @@ def test_answers_and_drafts_keep_the_names_of_game_elements_as_the_source_prints
     assert "Never translate a name that the GM gave" in answer.TERMS_RULE
     # The rule comes right after the one on the language, which it narrows, and runs into no neighbor.
     before, after = prompt.split(answer.TERMS_RULE)
-    assert before.endswith(("the language of the question. ", "the language of the request. "))
+    assert before.endswith("or of the examples in these rules. ")
+    assert "nor when it would be the same word as the name" in answer.TERMS_RULE
     assert after[0].isupper()
     assert not any(character.isdigit() for character in answer.TERMS_RULE)
+
+
+@pytest.mark.parametrize("prompt", [answer.SYSTEM_PROMPT, draft.DRAFT_PROMPT])
+def test_answers_and_drafts_never_roll_dice_nor_write_in_the_language_of_the_sources(prompt: str) -> None:
+    assert prompt.count(answer.DICE_RULE) == 1
+    for said in (
+        "never write that you rolled, and never write a result as if dice had given it",
+        "even when the GM asks you to roll",
+        "Say in one sentence that you do not roll dice",
+        "An average that a source prints is no roll",
+    ):
+        assert said in answer.DICE_RULE, said
+    assert not any(character.isdigit() for character in answer.DICE_RULE)
+    assert prompt.split(answer.DICE_RULE)[1][0].isupper()
+    assert "own words are in" in prompt
+    assert "whatever the language of the sources, of the earlier turns or of the examples in these rules" in prompt
+
+
+def test_a_draft_says_what_it_did_not_find_once_and_only_about_what_was_asked_for() -> None:
+    for said in (
+        "Only when the request itself asks for something",
+        "only once in the draft",
+        "look for each thing it names in every source of the user's message",
+        "Never put in it something the GM made up, something an earlier draft of this conversation already held",
+        "never write that the sources, a book or the library do not have",
+    ):
+        assert said in draft.DRAFT_PROMPT, said
+    # A part kept from an earlier draft whose source did not come back is kept, with nothing said of the sources.
+    assert "A part that no source of this message supports stays in the draft as it was" in draft.DRAFT_HISTORY_RULE
+    assert "never say that it was not found" in draft.DRAFT_HISTORY_RULE

@@ -211,7 +211,9 @@ for a question and a draft (`search.find_sources`):
 - `retrieval.sections_done` carries counts only: `asked`, `sections` (those that added a piece), `added`, `addedText`
   (code points), `leftOut` and `sectionsSeconds`.
 - A draft's planned queries ([the search plan](conversation-jobs.md#the-search-plan)) complete the sections of what each
-  adds, within 8,000 code points a query (`GUIDANCE_SECTION_BUDGET`).
+  adds, within 8,000 code points a query (`GUIDANCE_SECTION_BUDGET`), and so does the search of a name alone. Both look
+  past their first passages with a condition (`search.Deeper`); one such passage handed over already brings the rest of
+  its section too, which the first search may have had no room for.
 - Not touched: the draft's two fixed guidance passes, the library search, the records search, and the rule and balance
   checks, which read records and no passage. `test.question` hands over different passages but asks for no section.
 - Tests: `tests/test_sections.py`.

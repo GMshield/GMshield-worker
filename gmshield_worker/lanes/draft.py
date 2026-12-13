@@ -65,12 +65,14 @@ passages into the draft's, deduplicated, under the same scope and grant; a faile
 guidance pass leaves the draft the sources found before it (`GUIDANCE_UNAVAILABLE`). An answer searches as before.
 
 The search plan (no contract change, `lanes.plan`): a draft a turn was decided to be (`lanes.turn`) also comes with up
-to four short queries, one for each part of the content a book describes in a place of its own (a character's class,
+to six short queries, one for each part of the content a book describes in a place of its own (a character's class,
 species and background; each creature of an encounter). `DraftJob.sources` gives each its own pass, after the guidance
-ones, with the whole sections of what it finds. A draft claimed as `content.draft` has no plan.
+ones, with the whole sections of what it finds, and looks past the first passages of each for more of what the plan
+names (`PLANNED_PASSAGES`); then each name no query holds is searched alone. A draft claimed as `content.draft` has no
+plan.
 
 What the search did not find is never said to be missing from the library: the prompt asks for "Não encontrei nas
-fontes" / "Not found in the sources", in one line that takes the place of empty fields.
+fontes" / "Not found in the sources", in one line, and only for what the request asks for and no source holds.
 
 Story 7.4 (no contract change), an idea in the system's mechanics: `DRAFT_PROMPT` ends with the mechanics rules (opened
 by `MECHANICS_RULES`, the words of `models.fake.MECHANICS_MARKER`), instructions only, with no library text and no
@@ -120,7 +122,17 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from gmshield_worker.backend.client import ClaimedJob, Outcome
-from gmshield_worker.lanes.answer import DOCUMENTS_CLOSE, DOCUMENTS_OPEN, PARTY_RULE, TERMS_RULE, AnswerJob
+from gmshield_worker.lanes.answer import (
+    DICE_RULE,
+    DOCUMENTS_CLOSE,
+    DOCUMENTS_OPEN,
+    PARTY_RULE,
+    TERMS_RULE,
+    AnswerJob,
+    Pass,
+    name_pass,
+)
+from gmshield_worker.lanes.plan import name_passes, titled
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models.chat import chat_model
 from gmshield_worker.models.output import MODEL_TIER, OWN_TIER, TierMark, Usage, new_call_id
@@ -163,20 +175,23 @@ DRAFT_PROMPT = (
     # An empty field or a "not informed" reads as a fact about the book (QA of 2026-12-13).
     "The user's message holds only what a search of the library found, not the whole library: never write that the "
     "sources, a book or the library do not have, inform, mention or provide something. Leave out each field you have "
-    "no value for, and close the description with one line that names what such content needs and you did not find "
-    "('Não encontrei nas fontes: ...' in Portuguese, 'Not found in the sources: ...' in English), without it when "
-    "nothing is missing. When the request names an element of a published game (a class, a species, a creature, an "
-    "item) that no source of the user's message holds and that the GM's own content does not describe, and there is "
-    "still a draft to write, say so in that same way right after the heading, before anything else. "
+    "no value for. Only when the request itself asks for something (a named class, species, creature or item, or a "
+    "part it wants in the draft) that neither a source of the user's message nor the GM's own content gives, and there "
+    "is still a draft to write, say so in one line right after the heading ('Não encontrei nas fontes: ...' in "
+    "Portuguese, 'Not found in the sources: ...' in English), and only once in the draft. Before you write that line, "
+    "look for each thing it names in every source of the user's message, under the name the source's language gives "
+    "it: leave out of the line whatever a source holds, in whole or in part. Never put in it something the GM made up, "
+    "something an earlier draft of this conversation already held, something the request did not ask for, or a field "
+    "you left out. "
     "Where the GM's own content and a source give the same thing differently, the draft holds the GM's version; you "
     "may add right after it one line saying what the source says instead, with that source's marker, so the GM sees "
     "the difference. "
     "Each source has a tier: campaign (the GM's own campaign material, such as house rules and the "
     "GM's own records), system (the game system's books) or other (the GM's other materials). When sources of "
     "different tiers give the same thing differently, use the campaign tier's version only and offer no "
-    "alternative. Write no [[tier:...]] marker. Write in the language of the request. "
-    + TERMS_RULE
-    + "If the request holds no "
+    "alternative. Write no [[tier:...]] marker. Write in the language that the request's own words are in, headings "
+    "and labels included, whatever the language of the sources, of the earlier turns or of the examples in these "
+    "rules. " + TERMS_RULE + DICE_RULE + "If the request holds no "
     "content of the GM's own and nothing in the sources fits the request, say in one sentence that you found nothing "
     "for it in the sources, and add nothing else. When the request also asks for something that has nothing to do with "
     "the GM's game, write only the content of the game, and say after it in one sentence that you only help with the "
@@ -188,14 +203,23 @@ DRAFT_PROMPT = (
     "the fit rules below; for any other request, ignore them and write nothing about them. Loot: start with the gear, "
     "the equipment or the treasure that the sources' own entry of the creature lists, when it lists any; beyond it and "
     "the items that the GM's own content names, use only items that "
-    "the sources tie to a creature of that strength (its challenge, level or tier, as the system names it), and never "
-    "an item above that strength. Encounter: state its difficulty for the GM's party with the system's own difficulty "
+    "the sources tie to a creature of that strength (its challenge, level or tier, as the system names it) or, when "
+    "the sources tie items to the level of the characters instead (a rarity for a level, for example), to the party's "
+    "level, and never an item above what they give. When the request asks for magic items and the sources give both "
+    "such a rule and items that fit it, choose among those items, each with its source's marker. Encounter: state its "
+    "difficulty for the GM's party with the system's own difficulty "
     "label, worked out by the system's own difficulty rule as the sources give it, from the party's size and level in "
     "the user's message: add up what the sources say each creature is worth, when the rule works that way, and compare "
-    "the sum with what the sources allow that party. When it is beyond the hardest difficulty the sources give that "
+    "the sum with what the sources allow that party. When the sources give each difficulty as an amount that the "
+    "creatures may add up to, the encounter's difficulty is the lowest one whose amount the sum does not pass: a sum "
+    "above one difficulty's amount already belongs to the next. When the request asks for a difficulty and leaves the "
+    "creatures or their number to you, choose them so that the sum passes the amount of the difficulty below and comes "
+    "as near as it can to the amount of the one asked for, without passing it. When it is beyond the hardest "
+    "difficulty the sources give that "
     "party, say so plainly in a line of its own right after the heading, before the creatures: the GM must not miss "
     "it. Take every tier, rarity, difficulty rule and label from the sources only, and invent no "
-    "scale. If the sources give no guidance on treasure for a creature's strength or on encounter difficulty, write "
+    "scale. If the sources give no guidance on treasure for a creature's strength or a party's level, or on encounter "
+    "difficulty, write "
     "one sentence saying that you did not find it in the sources, and give no tier, rarity or difficulty label. The "
     "last part of such a draft itself, before anything else you may be allowed to add after the draft, is a heading in "
     "the request's language ('Base do ajuste' in Portuguese, 'Basis of the fit' in English) followed by a list naming "
@@ -233,22 +257,25 @@ FIT_RULES = "When the request is for loot"
 # (`models.fake.MECHANICS_MARKER`) to write an idea's mechanics.
 MECHANICS_RULES = "When the request describes an idea"
 # Story 7.3: the fixed queries of a draft's guidance passes (`search.find_guidance`), in both languages of the library:
-# how hard an encounter is for a party, and what treasure fits a creature's strength. Each has a pass of its own: one
-# query for both found the treasure rules and missed the table of an encounter's budget (QA of 2026-12-13). No scale, no
-# digit.
+# how hard an encounter is for a party, and what treasure fits a creature's strength or a party's level. Each has a pass
+# of its own: one query for both found the treasure rules and missed the table of an encounter's budget (QA of
+# 2026-12-13). No scale, no digit.
 DIFFICULTY_QUERY = (
     "Difficulty of a combat encounter: the budget of points or experience per character by the party's level and size. "
     "Dificuldade de um encontro de combate: o orçamento de pontos ou de experiência por personagem conforme o nível e "
     "o tamanho do grupo."
 )
 TREASURE_QUERY = (
-    "Treasure and magic items by a creature's challenge rating, level or tier. "
-    "Tesouro e itens mágicos conforme o nível de desafio, o nível ou o patamar da criatura."
+    "Treasure: the rarity of magic items and the character level or creature strength each suits. "
+    "Tesouro: a raridade dos itens mágicos e o nível de personagem ou a força de criatura adequados."
 )
 GUIDANCE_QUERIES = (DIFFICULTY_QUERY, TREASURE_QUERY)
 # The time after which a draft starts no further planned search: the GM waits for the first words. Each takes about a
 # fifth of a second, and more only while a file's passages are still being indexed.
 PLANNED_SECONDS = 6.0
+# The most passages of a tier a planned search gives: its first `search.GUIDANCE_LIMIT`, then those of the entry or the
+# chapter of something the plan names (a class's features, each a passage of its own).
+PLANNED_PASSAGES = search.LIMIT + search.GUIDANCE_LIMIT
 # Story 7.3: the line of a guidance pass that failed; the draft goes on with the sources it found.
 GUIDANCE_UNAVAILABLE = "draft.guidance_unavailable"
 
@@ -266,7 +293,9 @@ DRAFT_HISTORY_RULE = (
     "continue a draft that an earlier answer wrote, work from that draft's text: keep what the request leaves as it "
     "is, and write a marker only after what a passage or a record of this message says. That text comes without the "
     "markers it had, so after each part you keep that a passage or a record of this message supports, write that "
-    "source's marker again: without it, the part would read as the GM's own content."
+    "source's marker again: without it, the part would read as the GM's own content. A part that no source of this "
+    "message supports stays in the draft as it was, with no marker and with no word about the sources: it was not "
+    "searched for again, so never say that it was not found."
 )
 
 # A draft's own rule on the conversation's summary (an answer's is `lanes.answer.SUMMARY_RULE`; internal contract
@@ -322,6 +351,7 @@ class DraftJob(AnswerJob):
     """The `content.draft` handler: `(job, cancel) -> Outcome`, as the lanes call it; an `AnswerJob` writing a draft."""
 
     unit: ClassVar[str] = UNIT
+    further_failed: ClassVar[str] = GUIDANCE_UNAVAILABLE
 
     def proposal_area(self) -> str:
         """The description of the area the draft was asked in, for the proposal: none here (`lanes.turn.AreaDraftJob`
@@ -344,34 +374,24 @@ class DraftJob(AnswerJob):
         return own_content_mark(text, marks) if checked.own_content else ()
 
     def sources(self, job: ClaimedJob, checked: search.QuestionInput, log: TraceLog) -> search.Sources:
-        """Story 7.3: the answer's sources, then one more pass (`search.find_guidance`) for each of `GUIDANCE_QUERIES`
-        and then for each query of the turn's search plan (`lanes.plan`, its passages with their whole sections), merged
-        into them under the same scope and grant. A pass that fails is logged (`GUIDANCE_UNAVAILABLE`, its code and
-        retry flag) and the draft goes on with the sources it found: they only sharpen a draft. The next is tried only
-        when the failure was the query's own; no planned pass starts past `PLANNED_SECONDS`."""
-        found = super().sources(job, checked, log)
-        started = time.monotonic()
-        passes = [(query, None) for query in GUIDANCE_QUERIES] + [(query, self.api) for query in self.plan.searches]
-        for query, section_reader in passes:
-            if section_reader is not None and time.monotonic() - started > PLANNED_SECONDS:
-                break
-            try:
-                found = search.find_guidance(
-                    job,
-                    checked,
-                    query,
-                    found,
-                    embedder=self.embedder,
-                    stores=self.stores,
-                    reader=self.api,
-                    log=log,
-                    section_reader=section_reader,
-                )
-            except search.SearchFailed as failed:
-                log.warn(GUIDANCE_UNAVAILABLE, jobId=str(job.job_id), code=failed.code, retry=failed.retry)
-                if failed.retry:
-                    break
-        return found
+        """Story 7.3: the sources of the request's own search, then one more pass (`further`) for each of
+        `GUIDANCE_QUERIES`, for each query of the turn's search plan (`lanes.plan`, its passages with their whole
+        sections) and for each of its first names that no planned query holds (`lanes.plan.name_passes`), merged into
+        them under the same scope and grant. They only sharpen a draft: one that fails leaves the sources found before
+        it, and no planned pass starts past `PLANNED_SECONDS`."""
+        found = self.first_sources(job, checked, log)
+        names = self.plan.names
+
+        def fits(item: search.Placed) -> bool:
+            return titled(item.section_path, names)
+
+        deeper = search.Deeper(fits, sure=search.GUIDANCE_LIMIT, most=PLANNED_PASSAGES)
+        passes = [
+            *(Pass(query, whole=False) for query in GUIDANCE_QUERIES),
+            *(Pass(query, deeper=deeper) for query in self.plan.searches),
+            *(name_pass(name) for name in name_passes(names, self.plan.searches)),
+        ]
+        return self.further(job, checked, found, passes, log, seconds=PLANNED_SECONDS)
 
     def finished(
         self,

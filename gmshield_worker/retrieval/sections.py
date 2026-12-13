@@ -128,15 +128,16 @@ def _same_place(one: Sequence[str], other: Sequence[str]) -> bool:
     return not short or long[-len(short) :] == short
 
 
-def _by_rank(passages: Sequence[ReadPassage]) -> list[ReadPassage]:
-    """Each tier's first passage, then each one's second, and so on, the tiers in the order they come."""
+def _by_rank(passages: Sequence[ReadPassage], first: Collection[str] = ()) -> list[ReadPassage]:
+    """Each tier's first passage, then each one's second, and so on, the tiers in the order they come; those in `first`
+    before all others."""
     ranks: dict[str, int] = {}
     ranked: list[tuple[int, ReadPassage]] = []
     for item in passages:
         rank = ranks.get(item.tier, 0)
         ranks[item.tier] = rank + 1
         ranked.append((rank, item))
-    return [item for _, item in sorted(ranked, key=lambda entry: entry[0])]
+    return [item for _, item in sorted(ranked, key=lambda entry: (entry[1].passage_id not in first, entry[0]))]
 
 
 def expand(
@@ -144,10 +145,11 @@ def expand(
     sections: Sections,
     budget: int = SECTION_BUDGET,
     held: Collection[str] = (),
+    first: Collection[str] = (),
 ) -> Expanded:
     """`passages` (in rank order, tier by tier) with the missing pieces of their `sections` (by the passage's id), as
     the module says. The pieces `held`, which an earlier search of the same job handed over, are neither added nor paid
-    for."""
+    for. The sections of the passages in `first` are paid for before any other."""
     by_id = {item.passage_id: item for item in passages}
     tiers: dict[str, _Tier] = {}
     for item in passages:
@@ -156,7 +158,7 @@ def expand(
         tier.loose.add(item.passage_id)
         tier.give(item)
     used = grown = added = left_out = 0
-    for item in _by_rank(passages):
+    for item in _by_rank(passages, first):
         tier = tiers[item.tier]
         section = sections.get(item.passage_id, ())
         missing = [
@@ -224,8 +226,10 @@ def whole_sections(
     seconds: float = SECTIONS_BUDGET_SECONDS,
     budget: int = SECTION_BUDGET,
     held: Collection[str] = (),
+    first: Collection[str] = (),
 ) -> list[ReadPassage]:
-    """`passages` with their sections' missing pieces but those `held`, as the module says; the same passages when the
+    """`passages` with their sections' missing pieces but those `held`, those of `first` paid for before the others, as
+    the module says; the same passages when the
     call gives nothing to use within `seconds`."""
     if not passages:
         return passages
@@ -243,7 +247,7 @@ def whole_sections(
     if answer.sections is None:
         log.warn(SECTIONS_UNAVAILABLE, jobId=job_id, reason=answer.reason, status=answer.status, sectionsSeconds=spent)
         return passages
-    expanded = expand(passages, answer.sections, budget, held)
+    expanded = expand(passages, answer.sections, budget, held, first)
     log.info(
         SECTIONS_DONE,
         jobId=job_id,
