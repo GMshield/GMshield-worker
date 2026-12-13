@@ -76,6 +76,11 @@ import re
 # token. The worker reads the three keys as optional (a backend before 1.37.0 sends none: the prompts are as before and
 # no summary is reported), and a backend before 1.37.0 is never sent one, so the minimum stays at 1.20.0 (deploy order:
 # backend, then worker).
+# 1.38.0: the input of `question.answer`, `content.draft` and `conversation.turn` carries `ownContent` (true: the
+# backend takes a `tier` event of the word `own`, a part that holds the GM's own content, and a turn with one is not
+# silent). The worker reads the key as optional and posts an `own` mark only for an input that carries it: a backend
+# before 1.38.0 sends none and would refuse a batch with that word, so it is never sent one and turns are as before.
+# The minimum stays at 1.20.0 (deploy order: backend, then worker, then frontend; any order is safe for the worker).
 MINIMUM_BACKEND_CONTRACT_VERSION = "1.20.0"
 # The first contract with `PUT /internal/v1/index-recipe`: the worker states its index recipe at every check only to a
 # backend at least this new, and works as before with an older one (the minimum above stays).

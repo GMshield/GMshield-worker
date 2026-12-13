@@ -74,7 +74,9 @@ answers `draft` for a request with a `fake:draft` line, one that opens with a wo
 add, register, define and their pt-BR forms, after a polite opening or not), or one with no question mark in a
 creation assistant; `question` otherwise. In a draft, a `fake:own <text>` line of the request is
 [the GM's own content](conversation-jobs.md#the-gms-own-content): one uncited line before the cited fields,
-written even when no source was found.
+written even when no source was found. In an answer with earlier turns, a `fake:said <text>` line of the question
+is what the GM said earlier: one uncited paragraph opened by `[[tier:own]]`
+([the own-content mark](conversation-jobs.md#the-own-content-mark)).
 
 ## `test.model`
 

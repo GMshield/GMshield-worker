@@ -54,9 +54,13 @@ def claimed(
     history: list[dict[str, str]] | None = None,
     record_types: list[str] | None = None,
     model: bool = True,
+    own_content: bool | None = None,
 ) -> ClaimedJob:
     serve_fixtures(stand_in)
     job_input = question_input(text, tiers)
+    if own_content is not None:
+        # Internal contract 1.38.0: a backend that takes a tier event of the GM's own content says so.
+        job_input["ownContent"] = own_content
     if area is not None:
         job_input["area"] = area
     if history is not None:
@@ -584,6 +588,58 @@ def test_a_rule_dictated_in_the_rules_assistant_is_drafted_as_a_rule_with_no_sou
     line = decided(logged.out)
     assert (line["kind"], line["area"], line["fallback"]) == ("draft", "rules", False)
     assert "crítico" not in logged.out and "critical" not in logged.out
+
+
+def test_a_rule_dictated_and_a_question_about_it_are_not_silent_for_a_backend_that_takes_the_own_mark(
+    stand_in: StandIn, lib: Library, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Production, 2026-12-13: the rule dictated in Criação de Regras was drafted with no source and hidden as "the
+    # sources say nothing". With internal contract 1.38.0 the draft carries the own mark, so the backend's rule shows
+    # it and offers it for saving; the question about it afterwards is shown for the paragraph of what the GM said.
+    dictated = claimed(
+        stand_in,
+        f"{RULE_PT}\nfake:own Margem de crítico: 90 a 00",
+        NO_SOURCES,
+        area="rules",
+        record_types=["rule", "note"],
+        own_content=True,
+    )
+
+    outcome = run(stand_in, lib, dictated)
+
+    assert outcome.result == {"kind": "draft", "proposal": {"name": "Rascunho simulado", "recordType": "rule"}}
+    events = every_event(stand_in, dictated)
+    assert text_of(events) == "## Rascunho simulado (azure-openai)\n\n- Do mestre: Margem de crítico: 90 a 00\n\nFim."
+    assert [event for event in events if event["type"] != "delta"] == [{"type": "tier", "tier": "own", "offset": 0}]
+    assert not stand_in.silent(str(dictated.job_id))
+
+    history = [{"question": RULE_PT, "answer": text_of(events)}]
+    asked = claimed(
+        stand_in,
+        "qual é a margem de crítico?\nfake:said a margem de crítico vai de 90 a 00",
+        NO_SOURCES,
+        area="rules",
+        history=history,
+        own_content=True,
+    )
+
+    assert run(stand_in, lib, asked).result == {"kind": "question"}
+    answered = every_event(stand_in, asked)
+    said = text_of(answered)
+    assert [event for event in answered if event["type"] != "delta"] == [
+        {"type": "tier", "tier": "own", "offset": said.index(fake.SAID_LEAD)}
+    ]
+    assert not stand_in.silent(str(asked.job_id))
+
+    # A question the same GM asks that nothing answers is still the silent one.
+    nothing = claimed(
+        stand_in, "qual é a regra de fadiga?", NO_SOURCES, area="rules", history=history, own_content=True
+    )
+    assert run(stand_in, lib, nothing).result == {"kind": "question"}
+    assert stand_in.silent(str(nothing.job_id))
+    logged = capsys.readouterr().out
+    assert [line["ownContent"] for line in log_lines(logged) if line["event"] == "answer.ended"] == [True, True, False]
+    assert "90 a 00" not in logged
 
 
 def test_the_rule_insisted_on_is_drafted_with_the_drafts_history_rule_and_a_question_about_it_is_answered(

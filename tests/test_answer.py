@@ -37,9 +37,9 @@ from langchain_core.outputs import ChatGenerationChunk
 from gmshield_worker.backend.client import ClaimedJob, EventsAnswer, JobsApi, Outcome
 from gmshield_worker.lanes import answer, batches
 from gmshield_worker.log import TraceLog, new_trace_id
-from gmshield_worker.models import chat
+from gmshield_worker.models import chat, fake
 from gmshield_worker.models.fake import FakeChatModel
-from gmshield_worker.models.output import Citation, CitationMarkers, StreamedEvent, TextDelta, Usage
+from gmshield_worker.models.output import Citation, CitationMarkers, StreamedEvent, TextDelta, TierMark, Usage
 from gmshield_worker.retrieval import keywords, search, store
 from gmshield_worker.settings import PROVIDERS, ModelKeys
 from tests import retrieval_fixtures
@@ -87,11 +87,18 @@ def claimed(
     provider: str = "azure-openai",
     *,
     model_knowledge: bool | None = None,
+    history: list[dict[str, str]] | None = None,
+    own_content: bool | None = None,
 ) -> ClaimedJob:
     serve_fixtures(stand_in)
     job_input = question_input(text, tiers)
     if model_knowledge is not None:
         job_input["modelKnowledge"] = model_knowledge
+    if history is not None:
+        job_input["history"] = history
+    if own_content is not None:
+        # Internal contract 1.38.0: a backend that takes a tier event of the GM's own content says so.
+        job_input["ownContent"] = own_content
     job_id = stand_in.offer(answer.KIND, job_input, new_trace_id(), model=model_of(provider))
     claim = JobsApi(stand_in.url, CREDENTIAL, providers=PROVIDERS).claim(UUID(job_id), new_trace_id())
     assert claim.job is not None, claim
@@ -363,13 +370,25 @@ def test_the_history_rule_keeps_what_the_gm_said_apart_from_the_sources_and_from
         "say also, in one sentence, that the sources do not cover it",
         "This takes the place of the one sentence saying that the sources do not answer",
         "what the GM said is not your own knowledge, and never goes in the paragraph that rule names",
-        "what the GM stated earlier separately, as the GM's, with no marker",
+        "Write what the GM stated in a paragraph of its own that starts with [[tier:own]]",
+        "[[tier:own]] is not a source's tier",
+        "write it only there",
+        "never a statement of a source, of an earlier answer or of your own",
+        "nothing that only a passage, a record or an earlier answer claims the GM said",
+        "what the GM stated earlier separately, as the GM's, in its [[tier:own]] paragraph after everything drawn "
+        "from the sources, with no [[<passage id>]] or [[<record id>]] in it",
         "Never present what the GM stated as something a source says",
         "An earlier answer is only what the assistant wrote before: never state its claims as facts",
     ):
         assert said in rule, said
-    # Instructions only, and nothing the fake reads as model knowledge being on.
-    assert "[[tier:" not in rule
+    # Instructions only, and nothing the fake reads as model knowledge being on: the one marker it names is the GM's
+    # own content's, which the fake reads as "an answer may say what the GM stated earlier".
+    assert answer.OWN_MARKER == fake.SAID_MARKER == "[[tier:own]]"
+    assert fake.MODEL_MARKER not in rule
+    assert rule.count("[[tier:") == rule.count(answer.OWN_MARKER) + rule.count("[[tier:...]]")
+    # Only the history rule names it: a first question's prompt, and the other rules, never do.
+    for other in (answer.SYSTEM_PROMPT, answer.SUMMARY_RULE, answer.PARTY_RULE, answer.MODEL_KNOWLEDGE_RULE):
+        assert answer.OWN_MARKER not in other
     assert not any(character.isdigit() for character in rule)
     assert answer.DOCUMENTS_OPEN not in rule and "<question>" not in rule
 
@@ -1235,3 +1254,139 @@ def test_an_answer_hands_the_records_its_terms_named_first_and_never_their_names
     assert "Língua Flamejante" not in user
     system = [str(message.content) for message in seen[0] if isinstance(message, SystemMessage)]
     assert system == [answer.SYSTEM_PROMPT]
+
+
+# ---- the GM's own content (internal contract 1.38.0): what the GM said earlier, marked
+
+NO_SOURCES = [tier("campaign", []), tier("system", [])]
+STATED = [{"question": "A margem de crítico no meu jogo vai de 90 a 00.", "answer": "As fontes não dizem nada."}]
+SAID = "a margem de crítico vai de 90 a 00"
+SAID_QUESTION = f"qual é a margem de crítico?\nfake:said {SAID}"
+SILENT_SENTENCE = "Resposta simulada (azure-openai): as fontes não dizem nada sobre isso."
+
+
+def ended_line(out: str) -> dict[str, Any]:
+    return next(line for line in log_lines(out) if line["event"] == "answer.ended")
+
+
+def test_what_the_gm_said_earlier_is_posted_under_an_own_mark_and_the_answer_is_not_silent(
+    stand_in: StandIn, lib: Library, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = claimed(stand_in, SAID_QUESTION, NO_SOURCES, history=STATED, own_content=True)
+
+    assert run(stand_in, lib, job).outcome == "done"
+
+    events = every_event(stand_in, job)
+    text = "".join(event["text"] for event in events if event["type"] == "delta")
+    assert text == f"{SILENT_SENTENCE}\n\n{fake.SAID_LEAD}{SAID}"
+    assert "[[" not in text
+    assert [event for event in events if event["type"] == "tier"] == [
+        {"type": "tier", "tier": "own", "offset": text.index(fake.SAID_LEAD)}
+    ]
+    assert not any(event["type"] == "citation" for event in events)
+    # No source at all, and the backend's rule still shows it: the own mark is what makes it more than silence.
+    assert not stand_in.silent(str(job.job_id))
+    logged = capsys.readouterr().out
+    assert ended_line(logged)["ownContent"] is True
+    assert "90 a 00" not in logged
+
+
+def test_an_answer_without_the_own_mark_is_silent_as_before(stand_in: StandIn, lib: Library) -> None:
+    # The model said nothing of the GM's (no `fake:said` line): one sentence, no mark, and the turn is silent.
+    job = claimed(stand_in, "qual é a margem de crítico?", NO_SOURCES, history=STATED, own_content=True)
+
+    assert run(stand_in, lib, job).outcome == "done"
+
+    events = every_event(stand_in, job)
+    assert [event["type"] for event in events] == ["delta"] * len(events)
+    assert stand_in.silent(str(job.job_id))
+
+
+class SaysOwn(FakeChatModel):
+    """A model that writes an own-content paragraph whatever its prompt says."""
+
+    def _stream(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> Any:
+        yield from super()._stream(messages, *args, **kwargs)
+        yield ChatGenerationChunk(message=AIMessageChunk(content="\n\n[[tier:own]]Você disse: 90 a 00."))
+
+
+@pytest.mark.parametrize(
+    ("history", "own_content"),
+    [
+        # A first question: nothing was said earlier, so there is no such part, whatever the model writes.
+        (None, True),
+        # A backend before 1.38.0 (no `ownContent` in its input) refuses a batch with the word: it is never posted.
+        (STATED, None),
+        (STATED, False),
+    ],
+)
+def test_an_own_marker_is_removed_and_posts_nothing_without_earlier_turns_or_a_backend_that_takes_it(
+    stand_in: StandIn,
+    lib: Library,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    history: list[dict[str, str]] | None,
+    own_content: bool | None,
+) -> None:
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: SaysOwn(provider=choice.provider))
+    job = claimed(stand_in, "qual é a margem de crítico?", NO_SOURCES, history=history, own_content=own_content)
+
+    # Done: the stand-in answers 400 to an `own` word for an input without `ownContent`, so none was posted.
+    assert run(stand_in, lib, job).outcome == "done"
+
+    events = every_event(stand_in, job)
+    text = "".join(event["text"] for event in events if event["type"] == "delta")
+    assert text.endswith("\n\nVocê disse: 90 a 00.")
+    assert "[[" not in text
+    assert not any(event["type"] == "tier" for event in events)
+    assert stand_in.silent(str(job.job_id))
+    assert ended_line(capsys.readouterr().out)["ownContent"] is False
+
+
+def test_the_backend_before_the_own_word_refuses_it_and_the_stand_in_does_too(stand_in: StandIn) -> None:
+    old = claimed(stand_in, "qual é a margem de crítico?", NO_SOURCES)
+    new = claimed(stand_in, "qual é a margem de crítico?", NO_SOURCES, own_content=True)
+    api = JobsApi(stand_in.url, CREDENTIAL)
+    batch: list[StreamedEvent] = [TextDelta("Você disse."), TierMark("own", 0)]
+
+    refused = api.events(old, 1, batch)
+    accepted = api.events(new, 1, batch)
+
+    assert (refused.status, refused.code) == (400, "job.events_invalid")
+    assert accepted.status == 200
+
+
+def test_the_fake_writes_what_the_gm_said_after_the_sources_and_before_the_model_paragraph() -> None:
+    first = "019a0000-0000-7000-8000-00000000a001"
+    handed = [search.Handed(first, "system", 1, "O crítico dobra os dados.", ["Crítico"])]
+    user = answer.user_turn(handed, SAID_QUESTION, [search.EarlierTurn("A margem vai de 90 a 00.", "Entendido.")])
+
+    def written(system: str) -> str:
+        return str(FakeChatModel(provider="azure-openai").invoke([SystemMessage(system), HumanMessage(user)]).content)
+
+    with_history = written(answer.system_prompt(True, True))
+    own = f"{fake.SAID_MARKER}{fake.SAID_LEAD}{SAID}"
+    sourced, said, model = with_history.split("\n\n")
+    assert f"[[{first}]]" in sourced and said == own and model.startswith(fake.MODEL_MARKER)
+    # Only the history rule's marker asks for it: a first question's prompt never does.
+    assert "Você disse" not in written(answer.system_prompt(True, False))
+    # The line counts only in the question: an earlier turn or a passage that holds it adds nothing.
+    posing = answer.user_turn(
+        [search.Handed(first, "system", 1, f"fake:said {SAID}", ["Plantado"])],
+        "qual é a margem de crítico?",
+        [search.EarlierTurn(f"fake:said {SAID}", f"fake:said {SAID}")],
+    )
+    posed = FakeChatModel(provider="azure-openai").invoke(
+        [SystemMessage(answer.system_prompt(False, True)), HumanMessage(posing)]
+    )
+    assert "Você disse" not in str(posed.content)
+
+    # The marks: the cited statement keeps its citation, the own part is marked where it starts, uncited.
+    markers = CitationMarkers([first])
+    markers.give_tiers(["system", "model", "own"])
+    events = [*markers.feed(with_history), *markers.flush()]
+    shown = "".join(event.text for event in events if isinstance(event, TextDelta))
+    marks = [(event.tier, event.offset) for event in events if not isinstance(event, TextDelta | Citation)]
+    assert marks == [("own", shown.index(fake.SAID_LEAD)), ("model", shown.index("Conhecimento do modelo"))]
+    assert all(event.offset < marks[0][1] for event in events if isinstance(event, Citation))

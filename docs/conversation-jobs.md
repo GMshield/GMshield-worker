@@ -115,6 +115,12 @@ the GM's words, never a source. `MODEL_KNOWLEDGE_RULE` is unchanged; what the GM
 knowledge and never goes in the `[[tier:model]]` paragraph. An uncited sentence is plain text to
 `CitationMarkers`, and nothing downstream requires a citation.
 
+What the GM said is marked (backend contract 1.38.0; see [The own-content mark](#the-own-content-mark)):
+`HISTORY_RULE` asks for what the GM stated in a paragraph of its own opened by `[[tier:own]]`
+(`answer.OWN_MARKER`), after everything drawn from the sources. The marker becomes a tier mark of the word `own`,
+which tells the backend that the answer holds the GM's own content: an answer with no source cited is then shown,
+not replaced by "the sources say nothing". An answer whose model wrote no such marker is as before.
+
 The fake model cuts every `<earlier-turn>` out of the user turn before reading directives and ids, so an earlier
 question or answer can neither trigger a `fake:` directive nor be cited. `answer.started` logs `history` (a
 count). Deploy order: the backend (a 1.15 worker ignores `history`), then this worker (its minimum backend
@@ -311,7 +317,8 @@ minimum backend contract becomes 1.19.0), then the frontend.
 ### Log lines
 
 Lines (`answer.started`, `answer.ended`, `events.posted`, `answer.query_decided`, `answer.query_dropped`) carry ids,
-counts, flags and timings only.
+counts, flags and timings only. `answer.ended` carries `ownContent`: whether the attempt posted an
+[own-content mark](#the-own-content-mark).
 
 ## Drafts (`content.draft`)
 
@@ -357,10 +364,70 @@ The fake model writes the GM's content when the draft's system message holds `OW
 these rules, `draft.OWN_RULES`) and the request holds a `fake:own <text>` line: one uncited line "- Do mestre:
 <text>" before the cited fields, written with no id too. Without the line a fake draft is as before.
 
+A draft of the GM's content alone cites nothing, so the worker tells the backend that it is one: see
+[The own-content mark](#the-own-content-mark). Without that mark the backend hides the draft as a turn the sources
+said nothing about.
+
 The prompts cannot be proven by unit tests: the tests pin the words, the assembly of the messages and the fake
 model's flows. This repository has no harness that runs a lane's prompt against a real provider, so the rules were
 not run against a real model here; try both reports' messages on a temporary stack with the real provider before
 a release.
+
+### The own-content mark
+
+This needs a backend at contract 1.38.0; the worker's minimum does not rise. The backend calls a finished turn
+*silent* when it has no source reference and no model-knowledge part: its text is replaced by "the sources say
+nothing about this", it cannot be saved or bookmarked, and a draft's save card is hidden. A draft of content the GM
+dictated cites nothing, and so does an answer that only repeats what the GM said earlier, so both were hidden
+(production, 2026-12-13: a house rule dictated in Criação de Regras). The fix is a signal of its own, modelled on
+the model-knowledge part: a tier mark of the word `own` (`output.OWN_TIER`), posted as
+`{"type": "tier", "tier": "own", "offset"}`. The backend stores it whatever the scope and the model-knowledge
+switch, and a turn that stored one is not silent.
+
+- **Only for a backend that takes it.** A backend before 1.38.0 refuses a batch with a tier word it does not know
+  (`job.events_invalid`), which would fail the turn. So the backend says it takes the word: the input of
+  `question.answer`, `content.draft` and `conversation.turn` carries `ownContent: true` (absent reads as false,
+  anything but a boolean is `retrieval.input_invalid`). Without it the worker posts no `own` mark, by either way
+  below, and the turn is as before.
+- **An answer: the model's marker.** `HISTORY_RULE` asks for the paragraph of what the GM said to start with
+  `[[tier:own]]`. `own` is given to `CitationMarkers.give_tiers` (`AnswerJob.own_marker`) only when the input
+  carries `ownContent` and earlier turns or a summary of them: that is when the rule is in the prompt, and with
+  nothing said earlier there is no such part. Otherwise a `[[tier:own]]` the model writes is stripped and emits
+  nothing, as a `[[tier:model]]` is with model knowledge off. There is no fallback for an answer: no reading of an
+  answer's text can tell "this repeats the GM" from "this is the model's own claim", so an answer whose model
+  forgot the marker, with no source cited, is silent as before.
+- **A draft: the worker's own reading of the text.** A draft must not be hidden because the model forgot a
+  marker, so the model is not asked for one (`DraftJob.own_marker` is false: a `[[tier:own]]` in a draft's output
+  is stripped). Once the stream ended plainly (not stopped, not failed, no batch refused), `DraftJob.closing`
+  posts `TierMark("own", 0)` in the last batch when the text the GM was sent is a written draft
+  (`draft.own_content_mark`): its draft part, the text before the first `[[tier:model]]` part, holds a Markdown
+  heading line (at most three spaces, one to six `#`, a blank, some text; plain string steps, no pattern).
+  `DRAFT_PROMPT` starts every draft with a heading and gives the nothing-fits sentence none, so that sentence gets
+  no mark and stays silent. A draft the model wrote with no heading at all gets none either and is as before. A
+  text that is only the model-knowledge paragraph is the model's knowledge, not a draft, and gets none (it is
+  shown for its `model` part).
+- **What the mark says.** On an answer: the paragraph from this offset is what the GM said in this conversation. On
+  a draft (offset 0): this is a written draft, and what has no source marker in it is the GM's own, which is what
+  `DRAFT_PROMPT` makes of uncited text. A cited draft carries it too; the worker does not work out which lines are
+  whose.
+- **It cannot be forged from data.** Markers are read from the model's output only; a `[[tier:own]]`, a heading or
+  a `fake:` line inside a passage, a record, an earlier turn, the summary or the question is never parsed. A model
+  that obeys a planted instruction and writes the marker gets no mark on a first question or in a draft (the word
+  is not given there). On a question with earlier turns such a model could label a paragraph as the GM's: the
+  same exposure as any text a model writes under a planted instruction, and the paragraph is shown as said in the
+  conversation, never as a source.
+
+`answer.ended` logs `ownContent` (whether an `own` mark was emitted). The fake model writes the paragraph when its
+system message names the marker (`fake.SAID_MARKER`, so only with earlier turns) and the question holds a
+`fake:said <text>` line: "Você disse antes nesta conversa, e não vem das fontes: <text>" under `[[tier:own]]`,
+after what the sources say and before the model paragraph. A fake draft needs no directive: `fake:own` already
+writes a draft under a heading, which the worker marks. Deploy order: the backend, then this worker, then the
+frontend; any order is safe for the worker (an older backend sends no `ownContent` and gets no `own` mark; a
+1.37 worker ignores the key and posts none). Rollback: an older worker posts no mark, and turns are as before.
+
+Not proven here: that a real model writes `[[tier:own]]` where `HISTORY_RULE` asks, and that it starts every
+draft with a heading. Try the two production messages on a temporary stack with the real provider before a
+release.
 
 ### The draft's proposal
 

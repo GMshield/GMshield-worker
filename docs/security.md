@@ -115,6 +115,19 @@ stays escaped inside one delimiter, only handed ids are cited and the draft hold
 decision of a turn reads no earlier answer but the last one's head, as data, and a request planted there decides
 nothing.
 
+The own-content mark ([conversation jobs](conversation-jobs.md#the-own-content-mark)) tells the backend that a turn
+with no source still holds something to show: the GM's own content. Only the worker produces it, from the model's
+output: an answer's `[[tier:own]]` marker (kept only with earlier turns, for a backend that takes the word) or, for
+a draft, the worker's own reading that the text it sent has a Markdown heading. Text inside a passage, a record, an
+earlier turn, the summary or the question is never read for markers or headings, so it cannot forge the mark. The
+planted-instructions tests cover it: the marker, a heading and the fake's own-content lines planted in an earlier
+question, an earlier answer and the question itself mark nothing; a model that obeys a planted instruction and
+writes the marker on a first question gets it stripped and the turn stays silent; in a draft the marker is always
+stripped, and a nothing-fits sentence stays unmarked whatever the data holds. One exposure is left, stated plainly:
+on a question that has earlier turns, a model that obeys a planted instruction could open a paragraph with the
+marker. That paragraph is then shown as "said by you in this conversation", never as a source, and the turn is not
+hidden; it is the same exposure as any sentence a model writes under a planted instruction.
+
 A prompt filter's block (`model.question_flagged`, `model.source_flagged`) is never retried and no passage is dropped
 to get past it ([Models and agents](models-and-agents.md#uniform-output)).
 
