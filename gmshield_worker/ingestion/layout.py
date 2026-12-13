@@ -24,7 +24,8 @@ A page record is
 
 where a box is `[left, top, right, bottom]` as fractions of the page from its top-left corner, lines are the text
 layer's lines as Docling's parser found them, and blocks are Docling's items in reading order: `headingLevel` is set
-for a title (0) or a section header (its level), `rows` for a table (the text of each cell, row by row). Exit status 0
+for a title (0) or a section header (its level), `rows` for a table (the text of each cell, row by row). A `picture`
+block Docling gives no text holds the lines that lie in it, when they read as text (`fill_pictures`). Exit status 0
 means done; anything else is a crash, which the parent reports. Nothing is printed.
 """
 
@@ -47,6 +48,8 @@ PICTURE_SIDE = 2000
 # The largest scale a page is rendered at: the OCR stage's (`ocr.SCALE`, 216 DPI), so a small page is never blown up.
 MAX_PICTURE_SCALE = 3.0
 PICTURE_QUALITY = 80
+# The fewest words of three letters or more that make a picture block's lines text (`reads_as_text`).
+PICTURE_WORDS = 3
 
 
 def page_file(page: int) -> str:
@@ -157,6 +160,61 @@ def block_record(item: Any, provenance: Any, width: float, height: float) -> dic
     }
 
 
+def _centre_in(line: list[float], box: list[float]) -> bool:
+    """Whether the middle of a line's box lies in a block's box (both fractions of the page)."""
+    x, y = (line[0] + line[2]) / 2, (line[1] + line[3]) / 2
+    return box[0] <= x <= box[2] and box[1] <= y <= box[3]
+
+
+def _area(box: list[float]) -> float:
+    return (box[2] - box[0]) * (box[3] - box[1])
+
+
+def rows_of(lines: Iterable[dict[str, Any]]) -> str:
+    """Lines as text, in their order: one that goes on at the right of the line before it, at its height, joins its
+    row with a space ("AC 13" and "Initiative +1 (11)"; the words of a scan); any other starts a row."""
+    rows: list[str] = []
+    before: list[float] | None = None
+    for line in lines:
+        box = line["box"]
+        middle = (box[1] + box[3]) / 2
+        text = line["text"].strip()
+        if before is not None and before[1] <= middle <= before[3] and box[0] >= before[0]:
+            rows[-1] += " " + text
+        else:
+            rows.append(text)
+        before = box
+    return "\n".join(rows)
+
+
+def reads_as_text(text: str) -> bool:
+    """Whether a picture's lines are words and not the marks a scan reads in a drawing: at least `PICTURE_WORDS` words
+    of two letters or more (a short box is "AC 13", "HP 59", "Speed 40 ft."), and letters and digits over half of what
+    is not white space."""
+    words = sum(1 for word in text.split() if sum(1 for character in word if character.isalpha()) >= 2)
+    solid = [character for character in text if not character.isspace()]
+    return words >= PICTURE_WORDS and 2 * sum(1 for character in solid if character.isalnum()) > len(solid)
+
+
+def fill_pictures(blocks: list[dict[str, Any]], lines: list[dict[str, Any]]) -> None:
+    """Gives each picture block without text the page's lines that lie in it and in no block with text. The layout
+    model takes a tinted box of text (a monster's armor class, hit points and abilities) for a picture, and a block
+    without text never enters a passage: its lines were read and could not be found. A line in several pictures goes
+    to the smallest: the box it is printed in, not the page's background."""
+    held = [block["box"] for block in blocks if block["text"].strip() or block["rows"]]
+    free = [line for line in lines if not any(_centre_in(line["box"], box) for box in held)]
+    empty = [block for block in blocks if block["label"] == "picture" and not block["text"].strip()]
+    for block in sorted(empty, key=lambda block: _area(block["box"])):
+        inside = [line for line in free if _centre_in(line["box"], block["box"])]
+        text = rows_of(inside)
+        if not reads_as_text(text):
+            continue
+        block["text"] = text
+        # The picture around this one never holds the same lines again.
+        taken = {id(line) for line in inside}
+        free = [line for line in free if id(line) not in taken]
+
+
 def page_records(result: Any, offset: int) -> list[dict[str, Any]]:
     """Every page of a Docling result, numbered as in the version (the batch's page plus `offset` - 1)."""
     blocks: dict[int, list[dict[str, Any]]] = {}
@@ -171,13 +229,10 @@ def page_records(result: Any, offset: int) -> list[dict[str, Any]]:
     for page in result.pages:
         if page.size is None:
             continue
-        records.append(
-            {
-                "page": page.page_no + offset - 1,
-                "lines": line_records(page.cells, page.size.width, page.size.height),
-                "blocks": blocks.get(page.page_no, []),
-            }
-        )
+        lines = line_records(page.cells, page.size.width, page.size.height)
+        held = blocks.get(page.page_no, [])
+        fill_pictures(held, lines)
+        records.append({"page": page.page_no + offset - 1, "lines": lines, "blocks": held})
     return records
 
 

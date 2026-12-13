@@ -9,7 +9,9 @@ section from one file to the next. Two kinds of page record come in:
   style per batch and per page retry, so one style gets several levels): every heading replaces the one before it under
   the current bookmark path. Bookmarks are entered in page order, in the outline's order within a page. On its page, a
   bookmark is entered just before the first block, at or after the previous bookmark's, whose text is its title
-  (`folded`: NFKC, casefold, punctuation and whitespace runs as one space; a heading first, else any block); one that
+  (`folded`: NFKC, casefold, punctuation and whitespace runs as one space; a heading first, else any block), else
+  just before the first picture or table that opens with its title (pipeline "10": a monster's tinted box may hold its
+  name too, and its statistics must not go under the monster before it); one that
   matches no block is entered with the next bookmark of its page that does, else at the page's start when none of the
   page's does, else at the page's end. A bookmark of a page that has no record is entered before the next page that
   has one. A heading whose folded title is already in the path (the current heading, as a running header repeats it,
@@ -61,6 +63,7 @@ MAX_TITLE = 1000
 MAX_LEVEL = 1000
 SKIPPED = frozenset({"page_header", "page_footer"})
 TABLE = "table"
+PICTURE = "picture"
 CELL_SEPARATOR = " | "
 _SPACES = re.compile(r"\s+")
 _BLANK_LINE = re.compile(r"\n[ \t\r\f\v]*\n")
@@ -85,6 +88,12 @@ def folded(value: object) -> str:
         return ""
     normal = unicodedata.normalize("NFKC", value).casefold()
     return title("".join(" " if unicodedata.category(char).startswith("P") else char for char in normal))
+
+
+def _same(key: str, title_key: str) -> bool:
+    """Whether a block's folded text is this folded title, or the title twice ("spy spy": the entry's name and its
+    stat block's, read as one heading)."""
+    return key == title_key or (bool(title_key) and key == f"{title_key} {title_key}")
 
 
 @dataclass(frozen=True)
@@ -148,6 +157,17 @@ def table_rows(block: Record) -> list[str]:
         if any(cells):
             lines.append(CELL_SEPARATOR.join(cells))
     return lines
+
+
+def _opening(block: Record) -> str:
+    """The first line of a picture's text, or of a table (its first row, a cell that spans it read once); no text for
+    any other block."""
+    if block.get("label") == PICTURE:
+        return str(block.get("text") or "").strip().partition("\n")[0]
+    rows = block.get("rows")
+    if block.get("label") != TABLE or not isinstance(rows, list) or not rows or not isinstance(rows[0], list):
+        return ""
+    return " ".join(dict.fromkeys(title(cell) for cell in rows[0] if title(cell)))
 
 
 def _box(value: object) -> Box | None:
@@ -349,18 +369,24 @@ class PdfCutter(_Cutter):
             self._next += 1
         if not marks:
             return {}
-        keys = [folded(block.get("text")) if isinstance(block, dict) and block.get("label") not in SKIPPED else ""
-                for block in blocks]  # fmt: skip
+        read = [isinstance(block, dict) and block.get("label") not in SKIPPED for block in blocks]
+        keys = [folded(block.get("text")) if taken else "" for block, taken in zip(blocks, read, strict=True)]
         headings = [isinstance(block, dict) and _heading(block) is not None for block in blocks]
+        openings = [folded(_opening(block)) if isinstance(block, dict) else "" for block in blocks]
         placed: dict[int, list[_Mark]] = {}
         pending: list[_Mark] = []
         cursor = 0
         matched = False
-        for mark in marks:
+        for at, mark in enumerate(marks):
             pending.append(mark)
             found = _first(keys, mark.key, cursor, headings)
             if found is None:
                 found = _first(keys, mark.key, cursor, None)
+            if found is None:
+                # Never past the heading of a later bookmark: the box is then another's (an index, a summary table).
+                later = [_first(keys, other.key, cursor, headings) for other in marks[at + 1 :]]
+                end = min((index for index in later if index is not None), default=len(blocks))
+                found = _first(openings[:end], mark.key, cursor, None)
             if found is not None:
                 placed.setdefault(found, []).extend(pending)
                 pending = []
@@ -381,7 +407,7 @@ class PdfCutter(_Cutter):
     def _repeats(self, name: str) -> bool:
         """Whether a heading's title is already in the path (the current heading, or any bookmark's title)."""
         key = folded(name)
-        return any(folded(held) == key for held in self.path())
+        return any(_same(key, folded(held)) or _same(folded(held), key) for held in self.path())
 
     def _enter_heading(self, name: str, page: int) -> None:
         """A heading opens a section: it replaces the heading under the bookmark path."""
@@ -481,9 +507,9 @@ def _heading(block: Record) -> str | None:
 
 
 def _first(keys: list[str], key: str, start: int, only: list[bool] | None) -> int | None:
-    """The first index from `start` whose key is `key` (among those `only` marks, when given)."""
+    """The first index from `start` whose key is `key`, or holds it twice (among those `only` marks, when given)."""
     for index in range(start, len(keys)):
-        if keys[index] == key and (only is None or only[index]):
+        if _same(keys[index], key) and (only is None or only[index]):
             return index
     return None
 

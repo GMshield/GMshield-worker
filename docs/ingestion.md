@@ -19,7 +19,7 @@ report names the next steps. This page describes every stage, its limits and its
 | `passages` | `passages.py` (in-process) | every text file of the version | cuts passages and builds the outline |
 | `records` | `records.py` (a model call) | the passages of 10 pages | extracts records and proposes record types and terms |
 
-`PIPELINE_VERSION` (`gmshield_worker/ingestion/__init__.py`) is "9". Every report carries it, and a step whose claim
+`PIPELINE_VERSION` (`gmshield_worker/ingestion/__init__.py`) is "10". Every report carries it, and a step whose claim
 input names another version fails with `ingestion.pipeline_changed` (`retry: false`), so the backend restarts the
 chain. What each version added:
 
@@ -32,6 +32,7 @@ chain. What each version added:
 | "7" | bookmarks in section paths and smaller passages | |
 | "8" | the records stage | 1.17.0 |
 | "9" | proposals of record types and terms | 1.20.0 |
+| "10" | a picture block without text holds the lines that lie in it (a monster's box of statistics), and a bookmark opens its section at a picture or table that starts with its title | - |
 
 Approved record types came with backend internal contract 1.21.0 and no pipeline bump.
 
@@ -116,6 +117,20 @@ stage cuts in-process (it reads only our own JSON): it downloads one text file a
   boxes on the page; `range`: `[start, end)` in code points of the page's text) and `outline`. The backend mints
   the passage ids and stores both encrypted; a version with no text file (every page unreadable) reports none.
 
+### Text in a box taken for a picture
+
+The layout model takes a tinted box of text for a `picture`, and gives it no text. The SRD 5.2.1 prints each monster's
+armor class, hit points, speed and abilities in such a box, and a block without text enters no passage, so those lines
+were read and could not be found. From pipeline "10", `layout.fill_pictures` gives a picture block without text the
+page's lines whose centre lies in it and in no block with text: pieces of one row joined by a space, the rows in reading
+order, and a line in several pictures goes to the smallest (a page's background picture takes nothing from a box on it).
+A box whose lines do not read as text (fewer than three words of two letters, or mostly marks) stays without text, so a
+scan's noise in a drawing adds nothing; a map with printed labels gets them as text. The same step serves scans (`ocr.py` uses `page_records`).
+
+Measured on the whole SRD 5.2.1 with the real layout model (2026-12-13): armor class and hit points searchable under the
+right monster for 83 of 328 monsters before, 325 after. A book read by an older pipeline keeps its gap until it is
+reprocessed.
+
 ### Bookmarks and passage size
 
 These rules hold since `PIPELINE_VERSION` "7" (the retrieval-quality fix). It reaches new uploads only: an accepted version
@@ -130,7 +145,8 @@ then come from the headings alone. A PDF passage's section path is the path of t
 the last Docling heading after it: every heading replaces the one before it, and a heading whose title is already
 in the path (the current heading, or any bookmark's title; compared after NFKC, casefold, and punctuation and
 whitespace as one space) is read as an ordinary block. A bookmark is entered on its page just before the first
-block that carries its title (a heading first), else with the next bookmark of its page that matches, else at
+block that carries its title (a heading first; a title the block holds twice counts as one), else before the first
+picture or table that opens with its title, else with the next bookmark of its page that matches, else at
 the page's start (none of the page's matches) or end. The outline lists every bookmark (level: its depth from 1)
 and every heading kept (one level under its bookmark path). A new passage starts at every bookmark and heading;
 blocks join a passage only while it stays within `PASSAGE_TARGET` (1,200 code points), except the passage that
