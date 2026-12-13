@@ -46,6 +46,11 @@ Since Story 2.6 (contract 1.11.0) a usage may say `estimated` (a boolean, else 4
 once a job has that many accepted batches, every later batch of it stores no event, only its usage, and is answered
 `{"stop": true}`, as the backend does after a stop.
 
+Since contract 1.37.0 a done outcome of `question.answer`, `content.draft` or `conversation.turn` may carry
+`conversationSummary` in its result: the stand-in checks it as the backend does (`summary_verdict`) and keeps what it
+did with it in the job's `summaries` (`stored`, or `malformed` or `stale` for one it ignored). It never refuses the
+outcome for it.
+
 Since contract 1.12.0 it serves `PUT /internal/v1/index-recipe` as the backend does: a body `{indexRecipe}` with a
 recipe as the backend reads it is answered 204 and kept in `recipe_statements`; anything else 400 `request.invalid`.
 `recipe_status` forces an answer (for example 503).
@@ -118,6 +123,9 @@ class StandInJob:
     output_ids: set[str] = field(default_factory=set)
     model: dict[str, str] | None = None
     ended_code: str | None = None
+    # Internal contract 1.37.0: what the backend did with each `conversationSummary` a done outcome carried, in order
+    # (`summary_verdict`): `stored`, or the reason it was ignored.
+    summaries: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -925,6 +933,33 @@ def count_result_valid(job: StandInJob, result: object) -> bool:
     return True
 
 
+SUMMARY_KINDS = ("question.answer", "content.draft", "conversation.turn")
+MAX_SUMMARY = 2400
+# A claim's `summaryThrough` as the backend writes it: the conversation's summary epoch and a turn's id.
+SUMMARY_THROUGH = re.compile(
+    r"(0|[1-9][0-9]{0,18}):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII
+)
+
+
+def summary_verdict(job: StandInJob, result: object) -> str | None:
+    """What the backend does with a done outcome's `conversationSummary` (internal contract 1.37.0,
+    `Conversations.summarized`): None for an absent or null one (nothing to do); `malformed` for one that is not an
+    object, whose `text` is not a string, is blank or has more than 2,400 code points, or whose `through` is not a
+    token; `stale` for a token that is not this claim's (the stand-in's conversation never changes meanwhile); else
+    `stored`. None of these refuses the result: an ignored summary never fails the job."""
+    reported = result.get("conversationSummary") if isinstance(result, dict) else None
+    if reported is None:
+        return None
+    if not isinstance(reported, dict):
+        return "malformed"
+    text, through = reported.get("text"), reported.get("through")
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_SUMMARY:
+        return "malformed"
+    if not isinstance(through, str) or len(through) > 64 or not SUMMARY_THROUGH.fullmatch(through):
+        return "malformed"
+    return "stored" if through == job.input.get("summaryThrough") else "stale"
+
+
 def _usage_valid(usage: object) -> bool:
     keys = ("input", "cacheRead", "cacheWrite", "output", "reasoning")
     return (
@@ -958,6 +993,9 @@ def _outcome(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
     if done and job.kind in checks and not checks[job.kind]():
         return problem(400, "job.result_invalid")
     job.outcomes.append(outcome)
+    verdict = summary_verdict(job, result) if done and job.kind in SUMMARY_KINDS else None
+    if verdict is not None:
+        job.summaries.append(verdict)
     for item in outcome.get("usage") or []:
         state.usage.setdefault(item["callId"], item)
     if outcome["outcome"] == "failed":

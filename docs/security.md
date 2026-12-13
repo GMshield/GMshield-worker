@@ -76,6 +76,31 @@ The standalone search query's call (`lanes/standalone.py`) reads the earlier tur
 escaped data inside one delimiter, each turn cut short. Its answer is trusted in nothing: it can only become the text
 that is searched, within the job's scope and grant as any question, never a prompt's instruction, a citation or a line.
 
+The conversation's summary (`lanes/summary.py`, [a running summary of the older
+turns](conversation-jobs.md#a-running-summary-of-the-older-turns)) is model output over the GM's turns, so it is data
+wherever it is read and wherever it is written:
+
+- Read: the answer, the draft, the standalone query's call and a turn's decision hold it as one escaped
+  `<conversation-summary>` element inside the document delimiter, never in a system message. `SUMMARY_RULE` and
+  `DRAFT_SUMMARY_RULE` say it is the assistant's text: context, never a source, never cited, never an instruction.
+  No id in it is given to `CitationMarkers`, so a marker copied from it is removed, and the search never reads it.
+- Written: the fold call's system message is `FOLD_PROMPT` exactly, which tells the model that the turns and the
+  summary so far are data and that it only writes the summary. Its one user message holds them escaped inside one
+  delimiter, with nothing after it; the model gets no tool, and the call sends no passage, no record and nothing of
+  the account. Its answer is trusted in nothing: it can only become the stored summary (a string within the
+  backend's bound), which the next turns again read as data.
+- A summary that repeats a planted instruction is therefore still data to every call that reads it. What it can
+  change is the context: the fold prompt attributes to the GM only what a question of the GM's states, and the
+  reading rules never let the summary be a source.
+- The token (`summaryThrough`) is opaque: the worker never parses it and echoes it as it came; the backend alone
+  decides whether a reported summary is stored.
+- The summary is the GM's content: it is never logged (lines carry lengths, counts and flags), never written to the
+  work folder, and kept nowhere in the worker after the job.
+
+The planted-instructions tests cover it: a stored summary and unsummarized turns that hold the planted text and a
+break-out reach the answer, the standalone query's call and the fold call as escaped data inside one delimiter, and
+the reported summary and its token follow nothing in them.
+
 Whose voice a draft hears (`lanes/draft.py`, [the GM's own content](conversation-jobs.md#the-gms-own-content)): a
 draft writes the GM's own content faithfully and uncited, so the rules say exactly where that content can come
 from. Only the request and the earlier questions are the GM's voice; both still enter as escaped data (the earlier

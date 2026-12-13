@@ -16,7 +16,9 @@ mode; `probe`, `test.question` (Story 2.3,
 `gmshield_worker.lanes.question`) and `test.model` (Story 2.10, `gmshield_worker.lanes.model_probe`) in test mode
 only. The index and question handlers open a Qdrant client of
 their own for each job. An answer, a draft and a turn search a question that has earlier turns with its standalone
-query (`gmshield_worker.lanes.standalone`) unless `GMSHIELD_SEARCH_QUERY_REWRITE` is `false`.
+query (`gmshield_worker.lanes.standalone`) unless `GMSHIELD_SEARCH_QUERY_REWRITE` is `false`, and fold the turns
+that left the history window into the conversation's summary (`gmshield_worker.lanes.summary`) unless
+`GMSHIELD_CONVERSATION_SUMMARY` is `false`.
 """
 
 from __future__ import annotations
@@ -49,7 +51,8 @@ def handlers_for(settings: Settings) -> Mapping[str, Handler]:
     embedder = Embedder(settings.index.ollama_url)
     reader = JobsApi(settings.backend_url, settings.worker_credential, httpx_args=backend_tls)
     rewrite = settings.search_query_rewrite
-    answers = answer.AnswerJob(reader, embedder, stores, settings.models, rewrite=rewrite)
+    fold = settings.conversation_summary
+    answers = answer.AnswerJob(reader, embedder, stores, settings.models, rewrite=rewrite, fold=fold)
     found: dict[str, Handler] = {
         step.KIND: step.IngestionStep(files, settings.work_dir, keys=settings.models),
         indexing.CHANGE: indexing.IndexChange(files, embedder, stores),
@@ -60,7 +63,7 @@ def handlers_for(settings: Settings) -> Mapping[str, Handler]:
         indexing.OWNER_REMOVAL: indexing.IndexOwnerRemoval(stores),
         indexing.COUNT: indexing.IndexCount(stores),
         answer.KIND: answers,
-        draft.KIND: draft.DraftJob(reader, embedder, stores, settings.models, rewrite=rewrite),
+        draft.KIND: draft.DraftJob(reader, embedder, stores, settings.models, rewrite=rewrite, fold=fold),
         turn.KIND: turn.TurnJob(answers),
         search.KIND: search.SearchJob(reader, embedder, stores),
         conflict.KIND: conflict.ConflictJob(reader, embedder, stores, settings.models),

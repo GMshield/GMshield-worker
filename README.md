@@ -114,6 +114,10 @@ model into a query that stands alone, for the search only; the answer still gets
 | `balance.check` | how a piece of content compares with content of the same level |
 | `proposal.advice` | a suggestion to rename, merge or reject a proposed record type or term whose name is taken |
 
+A chat keeps its thread: the model reads the last six turns as written and a running summary of the older ones,
+which the worker updates with one small model call after an answer, each time four turns have left that window. The summary is
+context only, never a source.
+
 When sources disagree, the campaign's version leads. The model's own knowledge is used only when the GM turns it on,
 and is marked as such. Details: [docs/conversation-jobs.md](docs/conversation-jobs.md).
 
@@ -166,6 +170,7 @@ Everything is set by environment variables; [`.env.example`](.env.example) lists
 | `GMSHIELD_AZURE_OPENAI_API_KEY` and `_BASE_URL`, `GMSHIELD_ANTHROPIC_API_KEY`, `GMSHIELD_OPENAI_API_KEY` | the model providers; at least one key is required |
 | `GMSHIELD_INTERACTIVE_CAPACITY` | interactive jobs at once (default 2) |
 | `GMSHIELD_SEARCH_QUERY_REWRITE` | `true` (default) or `false`: search a follow-up question with its standalone query |
+| `GMSHIELD_CONVERSATION_SUMMARY` | `true` (default) or `false`: keep a running summary of a chat's older turns |
 | `GMSHIELD_WORK_DIR` | the work folder (default `/var/lib/gmshield-worker/work`) |
 | `GMSHIELD_MODE` | unset, or `test` (set only by the pipeline: no secrets, the fake model) |
 

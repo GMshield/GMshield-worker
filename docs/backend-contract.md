@@ -80,6 +80,8 @@ each is simply absent until the backend reaches the version named.
 | 1.31.0 | `index.owner_removal` | [retrieval](retrieval.md#removing-a-deleted-accounts-points) |
 | 1.34.0 | `conversation.turn` | [conversation jobs](conversation-jobs.md#a-turn-the-worker-decides-on-conversationturn) |
 | 1.35.0 | `proposal.advice` | [conversation jobs](conversation-jobs.md#advice-on-a-proposal-whose-name-is-taken-proposaladvice) |
+| 1.36.0 | `rules` as a `conversation.turn` area (a description only) | [conversation jobs](conversation-jobs.md#a-turn-the-worker-decides-on-conversationturn) |
+| 1.37.0 | the conversation's running summary (`summary`, `unsummarized`, `summaryThrough`; `conversationSummary`) | [conversation jobs](conversation-jobs.md#a-running-summary-of-the-older-turns) |
 
 ## Deploy order
 

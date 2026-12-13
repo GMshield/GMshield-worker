@@ -67,7 +67,9 @@ streamed in small chunks so markers split, citing the passage ids it was given. 
 `read_passages` with the user turn's ids, then cites the results). For the
 [standalone search query](conversation-jobs.md#the-standalone-search-query) it answers that the question stands
 alone, unless the question holds a `fake:search <query>` line (that query) or `fake:search-refusal` (a refusal of
-that call alone). For [a turn's decision](conversation-jobs.md#a-turn-the-worker-decides-on-conversationturn) it
+that call alone). For [the conversation's summary](conversation-jobs.md#a-running-summary-of-the-older-turns) it
+answers a fixed sentence that counts the turns it was given, and fails that call alone when a turn to fold holds
+`fake:summary-refusal`, `fake:summary-truncated`, `fake:summary-outage` or `fake:summary-long`. For [a turn's decision](conversation-jobs.md#a-turn-the-worker-decides-on-conversationturn) it
 answers `draft` for a request with a `fake:draft` line, one that opens with a word asking for content (create,
 add, register, define and their pt-BR forms, after a polite opening or not), or one with no question mark in a
 creation assistant; `question` otherwise. In a draft, a `fake:own <text>` line of the request is
