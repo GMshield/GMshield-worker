@@ -146,6 +146,10 @@ DRAFT_PROMPT = (
     "leaves to the system). After each element drawn from a passage, write [[<passage "
     "id>]] with that passage's id, and after each element drawn from a record, write [[<record id>]] with that "
     "record's id; write a source's marker only after what that very passage or record says. "
+    # A creature's whole statistics, whatever the game system: the model used to keep the parts the request named.
+    "When the request is for a creature, or adapts one, carry over every statistic the sources give that creature "
+    "(such as its armor class, hit points, speed, ability scores, traits and actions, where the game system has them), "
+    "not only those the request names, each changed only where the request or the GM's own content asks for it. "
     "Where the GM's own content and a source give the same thing differently, the draft holds the GM's version; you "
     "may add right after it one line saying what the source says instead, with that source's marker, so the GM sees "
     "the difference. "

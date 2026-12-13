@@ -49,6 +49,11 @@ def fold(text: str) -> str:
     return unicodedata.normalize("NFC", stripped)
 
 
+def flat(text: str) -> str:
+    """The folded text, its runs of white space made one space and its ends trimmed."""
+    return " ".join(fold(text).split())
+
+
 def tokens(text: str) -> list[str]:
     """The folded text's Unicode word tokens, in order."""
     return _WORD.findall(fold(text))

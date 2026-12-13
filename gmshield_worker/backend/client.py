@@ -30,6 +30,7 @@ from gmshield_worker.backend.generated.api.contract import get_internal_contract
 from gmshield_worker.backend.generated.api.jobs import (
     claim_job,
     post_job_events,
+    read_job_passage_sections,
     read_job_passages,
     read_job_records,
     renew_job_claim,
@@ -48,7 +49,9 @@ from gmshield_worker.backend.generated.models import (
     JobModel,
     JobOutcome,
     JobOutcomeResult,
+    JobPassage,
     JobPassages,
+    JobPassageSections,
     JobPassagesRequest,
     JobRecords,
     JobRecordsRequest,
@@ -244,6 +247,25 @@ class PassagesAnswer:
 
 
 @dataclass(frozen=True)
+class ReadSection:
+    """The section of its material a passage belongs to (contract 1.39.0): the passage's id and the section's passages
+    in reading order, its own among them."""
+
+    passage_id: str
+    passages: list[ReadPassage]
+
+
+@dataclass(frozen=True)
+class SectionsAnswer:
+    """What `POST .../passages/sections` answered: one section per id, in the order asked, when it is a 200, else the
+    problem's code (a backend before contract 1.39.0 has no such route: 404)."""
+
+    status: int
+    sections: list[ReadSection] | None = None
+    code: str | None = None
+
+
+@dataclass(frozen=True)
 class RecordField:
     """One field of a record the backend served: library data, never an instruction. Never printed."""
 
@@ -338,15 +360,25 @@ def _model(parsed: JobModel | Unset) -> ModelChoice | None:
     return ModelChoice(provider=parsed.provider, model=parsed.model, tier=parsed.tier)
 
 
+def _read_passage(item: JobPassage) -> ReadPassage:
+    return ReadPassage(
+        passage_id=str(item.id),
+        tier=item.tier,
+        page=item.page,
+        text=item.text,
+        section_path=list(item.section_path),
+    )
+
+
 @dataclass(frozen=True)
 class JobsApi:
     """The job routes of the internal API, as the lanes and handlers use them. Every claim states this worker's index
     recipe (contract 1.7.0, Story 2.1): the backend re-indexes what was indexed under another one. Every claim also
     states the providers this worker holds a key for (contract 1.9.0, Story 2.10): the backend refuses a kind that calls
     a model through another one. `passages` reads passage text by id under the claim's grant (contract 1.8.0, Story
-    2.3), and `records` a record's name and fields by id (contract 1.19.0, Story 4.3 part C); `terms` resolves an
-    answer's question's terms (contract 1.23.0, Story 4.6); `events` posts a numbered batch of answer events and usage
-    (contract 1.10.0, Story 2.4)."""
+    2.3), `passage_sections` the sections such passages belong to (contract 1.39.0), and `records` a record's name and
+    fields by id (contract 1.19.0, Story 4.3 part C); `terms` resolves an answer's question's terms (contract 1.23.0,
+    Story 4.6); `events` posts a numbered batch of answer events and usage (contract 1.10.0, Story 2.4)."""
 
     base_url: str
     credential: str = field(repr=False)
@@ -401,18 +433,31 @@ class JobsApi:
         if response.status_code == 200 and isinstance(parsed, JobPassages):
             return PassagesAnswer(
                 status=200,
-                passages=[
-                    ReadPassage(
-                        passage_id=str(item.id),
-                        tier=item.tier,
-                        page=item.page,
-                        text=item.text,
-                        section_path=list(item.section_path),
-                    )
-                    for item in parsed.passages
-                ],
+                passages=[_read_passage(item) for item in parsed.passages],
             )
         return PassagesAnswer(status=int(response.status_code), code=_code(parsed))
+
+    def passage_sections(self, job: ClaimedJob, ids: list[str]) -> SectionsAnswer:
+        """`POST /internal/v1/jobs/{id}/claims/{claimId}/passages/sections` (contract 1.39.0): the section each of these
+        passages (1 to 100 ids) belongs to, within the job's scope, under the claim's grant."""
+        with self._client(job.trace_id) as client:
+            response = read_job_passage_sections.sync_detailed(
+                job.job_id,
+                job.claim_id,
+                client=client,
+                body=JobPassagesRequest(ids=[UUID(passage_id) for passage_id in ids]),
+                x_job_grant=job.grant,
+            )
+        parsed = response.parsed
+        if response.status_code == 200 and isinstance(parsed, JobPassageSections):
+            return SectionsAnswer(
+                status=200,
+                sections=[
+                    ReadSection(str(section.id), [_read_passage(item) for item in section.passages])
+                    for section in parsed.sections
+                ],
+            )
+        return SectionsAnswer(status=int(response.status_code), code=_code(parsed))
 
     def records(self, job: ClaimedJob, ids: list[str]) -> RecordsAnswer:
         """`POST /internal/v1/jobs/{id}/claims/{claimId}/records` (contract 1.19.0, Story 4.3 part C): the records with

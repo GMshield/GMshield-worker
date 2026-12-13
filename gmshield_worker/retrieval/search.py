@@ -60,6 +60,16 @@ over the turn's own question). From internal contract 1.37.0 it also carries the
    from the names, and the names reach no prompt and no line: lines carry counts and `termsSeconds`, the term call's
    own duration (the budget waited when it is late).
 
+8. Internal contract 1.39.0: a tier's search hands over `LIMIT` different passages. Each Qdrant search asks for
+   `CANDIDATES` points (the first `LIMIT` are the same points as with `LIMIT`), their texts are read together in step 5,
+   and a passage that repeats the text of one ranked before it in its tier (a book uploaded twice) gives its place to
+   the next one (`sections.distinct`; `repeatedTexts` in `retrieval.search_done`). Then, for an answer or a draft
+   (`find_sources` with a section reader), the sections those passages belong to are asked of the backend and their
+   missing pieces join the passages, within a budget of text (`sections.whole_sections`): a hit on a monster's actions
+   brings its armor class, hit points and ability scores. Each piece is an ordinary handed passage. An older backend, a
+   failure or a timeout leaves the passages as they were. `retrieval.search_done` counts and names all of them. The
+   library search, the records and the guidance pass (below) do neither.
+
 The library search (Story 3.9, `lanes/search.py`) reuses steps 1 to 4 (`rank_tiers`) on the backend's search input
 (`Scopes.searchInput`: the same shape with `query`, 1 to `MAX_QUERY` code points, in place of `question`;
 `question_input(raw, field="query")`), with its own limit per tier, and keeps each id's fused score. From internal
@@ -142,6 +152,7 @@ from gmshield_worker.backend.client import (
     TermsAnswer,
 )
 from gmshield_worker.log import TraceLog
+from gmshield_worker.retrieval import sections
 from gmshield_worker.retrieval.embedding import Embedder, EmbeddingFailed
 from gmshield_worker.retrieval.indexing import StoreFactory, is_record_type
 from gmshield_worker.retrieval.keywords import KEY_BYTES, Sparse, query_vector, tokens
@@ -158,6 +169,9 @@ from gmshield_worker.retrieval.store import (
 
 TIERS = ("campaign", "system", "other")
 LIMIT = 8
+# Internal contract 1.39.0: the most passages of a tier a question's search ranks, so that `LIMIT` different ones are
+# left when a book was uploaded twice (or three times): every tier's together stay within one passages call (`PAGE`).
+CANDIDATES = LIMIT * 3
 # Story 4.3 part C: the most record points an answer's records search finds per tier, beside its `LIMIT` passages.
 RECORD_LIMIT = 4
 # The most pending ids of a tier the worker reads: as many as the backend lists (`Scopes.MAX_PENDING`).
@@ -1137,9 +1151,13 @@ def find_sources(
     record_reader: RecordReader | None = None,
     resolver: TermResolver | None = None,
     terms_budget: float = TERMS_BUDGET_SECONDS,
+    section_reader: sections.SectionReader | None = None,
+    sections_budget: float = sections.SECTIONS_BUDGET_SECONDS,
 ) -> Sources:
     """The passages and, with a `record_reader` (an answer, Story 4.3 part C), the records that answer the question
-    within its scope, as the module says; with a `resolver` (an answer, Story 4.6), sharpened by its resolved terms."""
+    within its scope, as the module says; with a `resolver` (an answer, Story 4.6), sharpened by its resolved terms;
+    with a `section_reader` (an answer, contract 1.39.0), the passages with the rest of their sections, waited for at
+    most `sections_budget` seconds."""
     job_id = str(job.job_id)
     ranked = rank_tiers(
         job,
@@ -1149,7 +1167,7 @@ def find_sources(
         reader=reader,
         log=log,
         clock=clock,
-        limit=LIMIT,
+        limit=CANDIDATES,
         records=RECORD_LIMIT if record_reader is not None else 0,
         resolver=resolver,
         terms_budget=terms_budget,
@@ -1160,13 +1178,15 @@ def find_sources(
         return Sources([])
     tiers = {passage_id: tier.tier for tier in ranked.tiers for passage_id in tier.ids}
     ids = list(tiers)
-    handed: list[Handed] = []
+    read: list[ReadPassage] = []
+    repeated = 0
     if ids:
-        handed = [
-            Handed(item.passage_id, item.tier, item.page, item.text, list(item.section_path))
-            for item in read_passages(reader, job, ids, tiers)
-        ]
+        read, repeated = sections.distinct(read_passages(reader, job, ids, tiers), LIMIT)
         timings.lap("readSeconds")
+        if section_reader is not None:
+            read = sections.whole_sections(section_reader, job, read, log=log, seconds=sections_budget)
+            timings.lap("sectionsSeconds")
+    handed = [Handed(item.passage_id, item.tier, item.page, item.text, list(item.section_path)) for item in read]
     found_tiers = {record_id: tier.tier for tier in ranked.tiers for record_id in tier.found_records}
     records: list[HandedRecord] = []
     named = 0
@@ -1184,6 +1204,7 @@ def find_sources(
         tiers=ranked.searched,
         handed=len(handed),
         ids=[item.passage_id for item in handed],
+        repeatedTexts=repeated,
         records=[item.record_id for item in records],
         resolvedRecords=named,
         resolvedLeftOut=len(ranked.terms.records) - named,

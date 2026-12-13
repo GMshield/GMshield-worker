@@ -42,7 +42,7 @@ from gmshield_worker.log import TraceLog
 from gmshield_worker.retrieval import search, store
 from gmshield_worker.retrieval.embedding import Embedder
 from gmshield_worker.retrieval.indexing import StoreFactory
-from gmshield_worker.retrieval.keywords import fold
+from gmshield_worker.retrieval.keywords import flat
 
 KIND = "library.search"
 UNIT = "worker.retrieval"
@@ -64,11 +64,6 @@ def merge(tiers: Sequence[search.TierRanking]) -> list[tuple[str, str]]:
     for _, _, _, passage_id, tier in sorted(entries, key=lambda entry: entry[:3]):
         merged.setdefault(passage_id, tier)
     return list(merged.items())
-
-
-def flat(text: str) -> str:
-    """The folded text (`keywords.fold`), its runs of white space made one space and its ends trimmed."""
-    return " ".join(fold(text).split())
 
 
 def exact_first(read: Sequence[ReadPassage], query: str, order: Sequence[str] | None = None) -> list[str]:

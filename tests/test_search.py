@@ -183,6 +183,15 @@ def passages_requests(stand_in: StandIn) -> list[list[str]]:
     return [json.loads(item["body"])["ids"] for item in stand_in.requests if item["path"].endswith("/passages")]
 
 
+def assert_read_once(stand_in: StandIn, ids: list[str]) -> None:
+    """One read of the ranked candidates' texts (at most `search.CANDIDATES` a tier), what was handed over among them
+    in their order."""
+    reads = passages_requests(stand_in)
+    assert len(reads) == 1
+    handed = set(ids)
+    assert [item for item in reads[0] if item in handed] == ids
+
+
 def assert_filtered(query: dict[str, Any], sources: list[str]) -> None:
     """The owner and the tier's sources filter the query and each of its prefetches."""
     expected = models.Filter(
@@ -198,7 +207,7 @@ def assert_filtered(query: dict[str, Any], sources: list[str]) -> None:
     assert [prefetch.using for prefetch in query["prefetch"]] == ["dense", "sparse"]
     assert all(prefetch.limit == 40 for prefetch in query["prefetch"])
     assert query["query"] == models.FusionQuery(fusion=models.Fusion.RRF)
-    assert query["limit"] == 8
+    assert query["limit"] == search.CANDIDATES == 24
 
 
 # --- the matrix
@@ -283,7 +292,7 @@ def test_with_matches_in_both_tiers_the_campaign_tiers_ids_come_first_each_label
     assert BY_KEY["pt-coroa"].passage_id in [item.passage_id for item in handed if item.tier == "campaign"]
     assert BY_KEY["srd-exhaustion"].passage_id in [item.passage_id for item in handed if item.tier == "system"]
     # One call fetched the text of every found id, in rank order.
-    assert passages_requests(stand_in) == [[item.passage_id for item in handed]]
+    assert_read_once(stand_in, [item.passage_id for item in handed])
     assert "Exhaustion" not in repr(handed)
 
 
@@ -352,7 +361,8 @@ def test_a_pending_passage_past_the_first_100_that_names_a_word_of_the_question_
     fetched = passages_requests(stand_in)
     # Two pages of at most 100 ids (read at once, in either order), then the found ids' text.
     assert sorted(fetched[:2], key=len, reverse=True) == [pending[:100], pending[100:]]
-    assert fetched[2] == run.ids
+    assert [item for item in fetched[2] if item in run.ids] == run.ids
+    assert len(fetched[2]) <= search.CANDIDATES
     assert len(fetched) == 3
     # The sources still went to Qdrant, the new one included.
     assert len(indexed.spy.queries) == before + 1
@@ -450,7 +460,7 @@ def test_a_spent_budget_starts_no_page_and_every_unread_id_is_logged_as_skipped(
 
     # The search still answers from Qdrant; no pending page was read.
     assert run.ids
-    assert passages_requests(stand_in) == [run.ids]
+    assert_read_once(stand_in, run.ids)
     lines = log_lines(capsys.readouterr().out)
     skipped = [line for line in lines if line["event"] == "retrieval.pending_skipped"]
     assert [(line["tier"], line["skipped"]) for line in skipped] == [("system", 150)]
@@ -746,7 +756,7 @@ def test_a_question_with_no_keyword_token_reads_no_pending_passage(stand_in: Sta
     run = ask(stand_in, indexed, "—?", [tier("system", [SRD], pending)], retrieval_fixtures.RecordedOllama(vectors))
 
     assert run.ids
-    assert passages_requests(stand_in) == [run.ids]  # only the found ids' text, no pending read
+    assert_read_once(stand_in, run.ids)  # only the found ids' text, no pending read
     assert [prefetch.using for prefetch in indexed.spy.queries[-1]["prefetch"]] == ["dense"]
 
 
