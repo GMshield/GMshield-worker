@@ -27,7 +27,7 @@ answer out of the contract or `SECTIONS_BUDGET_SECONDS` spent leaves the passage
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
@@ -139,9 +139,15 @@ def _by_rank(passages: Sequence[ReadPassage]) -> list[ReadPassage]:
     return [item for _, item in sorted(ranked, key=lambda entry: entry[0])]
 
 
-def expand(passages: Sequence[ReadPassage], sections: Sections, budget: int = SECTION_BUDGET) -> Expanded:
+def expand(
+    passages: Sequence[ReadPassage],
+    sections: Sections,
+    budget: int = SECTION_BUDGET,
+    held: Collection[str] = (),
+) -> Expanded:
     """`passages` (in rank order, tier by tier) with the missing pieces of their `sections` (by the passage's id), as
-    the module says."""
+    the module says. The pieces `held`, which an earlier search of the same job handed over, are neither added nor paid
+    for."""
     by_id = {item.passage_id: item for item in passages}
     tiers: dict[str, _Tier] = {}
     for item in passages:
@@ -153,7 +159,11 @@ def expand(passages: Sequence[ReadPassage], sections: Sections, budget: int = SE
     for item in _by_rank(passages):
         tier = tiers[item.tier]
         section = sections.get(item.passage_id, ())
-        missing = [piece for piece in section if piece.passage_id not in by_id and not tier.repeats(piece)]
+        missing = [
+            piece
+            for piece in section
+            if piece.passage_id not in by_id and piece.passage_id not in held and not tier.repeats(piece)
+        ]
         cost = sum(len(piece.text) for piece in missing)
         if used + cost > budget:
             left_out += 1
@@ -213,9 +223,10 @@ def whole_sections(
     log: TraceLog,
     seconds: float = SECTIONS_BUDGET_SECONDS,
     budget: int = SECTION_BUDGET,
+    held: Collection[str] = (),
 ) -> list[ReadPassage]:
-    """`passages` with their sections' missing pieces, as the module says; the same passages when the call gives
-    nothing to use within `seconds`."""
+    """`passages` with their sections' missing pieces but those `held`, as the module says; the same passages when the
+    call gives nothing to use within `seconds`."""
     if not passages:
         return passages
     started = time.monotonic()
@@ -232,7 +243,7 @@ def whole_sections(
     if answer.sections is None:
         log.warn(SECTIONS_UNAVAILABLE, jobId=job_id, reason=answer.reason, status=answer.status, sectionsSeconds=spent)
         return passages
-    expanded = expand(passages, answer.sections, budget)
+    expanded = expand(passages, answer.sections, budget, held)
     log.info(
         SECTIONS_DONE,
         jobId=job_id,

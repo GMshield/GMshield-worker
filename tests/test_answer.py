@@ -35,7 +35,7 @@ from langchain_core.messages import AIMessageChunk, BaseMessage, HumanMessage, S
 from langchain_core.outputs import ChatGenerationChunk
 
 from gmshield_worker.backend.client import ClaimedJob, EventsAnswer, JobsApi, Outcome
-from gmshield_worker.lanes import answer, batches
+from gmshield_worker.lanes import answer, batches, draft
 from gmshield_worker.log import TraceLog, new_trace_id
 from gmshield_worker.models import chat, fake
 from gmshield_worker.models.fake import FakeChatModel
@@ -367,8 +367,8 @@ def test_the_history_rule_keeps_what_the_gm_said_apart_from_the_sources_and_from
         "saying in plain words that this is what the GM said earlier in this conversation and not something from the "
         "sources",
         "with no [[<passage id>]] or [[<record id>]] after it",
-        "say also, in one sentence, that the sources do not cover it",
-        "This takes the place of the one sentence saying that the sources do not answer",
+        "say also, in one sentence, that you did not find it in the sources",
+        "This takes the place of the one sentence saying that you did not find the answer",
         "what the GM said is not your own knowledge, and never goes in the paragraph that rule names",
         "Write what the GM stated in a paragraph of its own that starts with [[tier:own]]",
         "[[tier:own]] is not a source's tier",
@@ -391,6 +391,19 @@ def test_the_history_rule_keeps_what_the_gm_said_apart_from_the_sources_and_from
         assert answer.OWN_MARKER not in other
     assert not any(character.isdigit() for character in rule)
     assert answer.DOCUMENTS_OPEN not in rule and "<question>" not in rule
+
+
+def test_a_search_that_missed_is_never_said_to_be_a_fact_about_the_library() -> None:
+    for prompt in (answer.SYSTEM_PROMPT, draft.DRAFT_PROMPT):
+        assert "holds only what a search of the library found, not the whole library" in prompt
+        assert "do not have, inform, mention or provide something" in prompt
+        assert "Não encontrei" in prompt
+        # What has nothing to do with the game is declined, the rest of the request is met.
+        assert "you only help with the GM's game and library" in prompt
+    assert "answer that part and say in one sentence which part you did not find" in answer.SYSTEM_PROMPT
+    for rule in (answer.SYSTEM_PROMPT, answer.HISTORY_RULE, answer.MODEL_KNOWLEDGE_RULE):
+        assert "the sources do not answer the question, and" not in rule
+        assert "the sources do not cover" not in rule
 
 
 def test_the_system_prompt_forbids_a_sources_marker_after_what_the_source_does_not_say() -> None:

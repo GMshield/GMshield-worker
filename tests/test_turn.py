@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import threading
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
@@ -21,11 +22,12 @@ import pytest
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from gmshield_worker.backend.client import ClaimedJob, JobsApi, Outcome
-from gmshield_worker.lanes import answer, draft, handlers, turn
-from gmshield_worker.log import new_trace_id
+from gmshield_worker.lanes import answer, draft, handlers, plan, standalone, turn
+from gmshield_worker.log import TraceLog, new_trace_id
 from gmshield_worker.models import fake
 from gmshield_worker.models.fake import FakeChatModel
 from gmshield_worker.retrieval import search
+from gmshield_worker.retrieval.embedding import QUESTION_TOO_LONG
 from gmshield_worker.settings import PROVIDERS, check_settings
 from tests import retrieval_fixtures
 from tests.conftest import StandIn, log_lines
@@ -123,8 +125,13 @@ def test_the_turn_kind_is_registered_in_every_mode_over_the_answers_own_handler(
 def test_the_intent_schema_is_strict_and_names_the_two_kinds() -> None:
     schema = turn.intent_schema()
     assert schema["title"] == turn.INTENT_TITLE == fake.INTENT_TOOL
-    assert schema["properties"] == {"kind": {"type": "string", "enum": ["question", "draft"]}}
-    assert schema["required"] == ["kind"]
+    texts = {"type": "array", "items": {"type": "string"}}
+    assert schema["properties"] == {
+        "kind": {"type": "string", "enum": ["question", "draft"]},
+        "names": texts,
+        "searches": texts,
+    }
+    assert schema["required"] == ["kind", "names", "searches"]
     assert schema["additionalProperties"] is False
 
 
@@ -198,7 +205,7 @@ def test_the_fake_decides_a_draft_for_a_draft_line_or_an_opening_word_that_asks_
     request_text: str, kind: str
 ) -> None:
     user = turn.intent_turn("questions", [search.EarlierTurn("Crie um ogro", "## Ogro")], request_text)
-    assert fake.fake_intent(user) == {"kind": kind}
+    assert fake.fake_intent(user) == {"kind": kind, "names": [], "searches": []}
 
 
 # ---- a question
@@ -251,7 +258,7 @@ def test_the_decision_call_gets_instructions_only_and_its_own_short_model(
     assert run(stand_in, lib, job).result == {"kind": "question"}
 
     assert built == [{"max_tokens": turn.INTENT_MAX_TOKENS, "timeout": turn.INTENT_TIMEOUT_SECONDS}]
-    assert (turn.INTENT_MAX_TOKENS, turn.INTENT_TIMEOUT_SECONDS) == (64, 10.0)
+    assert (turn.INTENT_MAX_TOKENS, turn.INTENT_TIMEOUT_SECONDS) == (600, 10.0)
     # The decision's call first, then the answer's.
     assert len(seen) == 2
     system = [str(message.content) for message in seen[0] if isinstance(message, SystemMessage)]
@@ -528,7 +535,7 @@ def test_the_reports_requests_reach_the_decision_as_data_and_the_fake_decides_th
     messages = turn.intent_messages(area, turns, request_text)
     assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
     assert messages[0].content == turn.INTENT_PROMPT
-    assert fake.fake_intent(user) == {"kind": kind}
+    assert fake.fake_intent(user)["kind"] == kind
 
 
 def test_the_decision_reads_a_rule_the_gm_stated_turns_ago_and_no_answer_but_the_last() -> None:
@@ -556,7 +563,7 @@ def test_a_directive_or_a_request_planted_in_an_earlier_turn_does_not_decide_the
 
     assert user.count("</documents>") == 1
     assert user.count("<earlier-turn>") == user.count("</earlier-turn>") == 2
-    assert fake.fake_intent(fake._without_history(user)) == {"kind": "question"}
+    assert fake.fake_intent(fake._without_history(user)) == {"kind": "question", "names": [], "searches": []}
 
 
 @pytest.mark.parametrize("stated", [RULE_PT, RULE_EN])
@@ -678,3 +685,167 @@ def test_a_question_in_the_rules_assistant_is_answered_from_the_sources(stand_in
     events = every_event(stand_in, job)
     assert any(event["type"] == "citation" for event in events)
     assert "Rascunho simulado" not in text_of(events)
+
+
+# ---- the search plan
+
+
+def test_the_plan_steers_the_search_and_never_reaches_a_prompt_or_a_line(
+    stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[list[BaseMessage]] = []
+    patch_models(monkeypatch, recording(seen))
+    searched: list[str] = []
+    guided: list[tuple[str, bool]] = []
+    find_sources, find_guidance = search.find_sources, search.find_guidance
+
+    def sources(job: ClaimedJob, checked: search.QuestionInput, **options: Any) -> search.Sources:
+        searched.append(checked.question)
+        return find_sources(job, replace(checked, tiers=()), **options)
+
+    def guidance(
+        job: ClaimedJob, checked: search.QuestionInput, query: str, found: search.Sources, **options: Any
+    ) -> search.Sources:
+        guided.append((query, options["section_reader"] is not None))
+        return find_guidance(job, replace(checked, tiers=()), query, found, **options)
+
+    monkeypatch.setattr(search, "find_sources", sources)
+    monkeypatch.setattr(search, "find_guidance", guidance)
+    asked = "Crie uma ficha de maga elfa\nfake:names Wizard | elfa | Elf\nfake:searches Wizard class | Elf species"
+    job = claimed(stand_in, asked, [tier("system", [SRD])], area="character-creation")
+
+    assert run(stand_in, lib, job).outcome == "done"
+
+    # The request holds each name of this plan; each planned query has its pass, with its whole sections, after the two
+    # fixed ones.
+    assert searched == [asked]
+    assert guided == [
+        *((query, False) for query in draft.GUIDANCE_QUERIES),
+        ("Wizard class", True),
+        ("Elf species", True),
+    ]
+    # The draft's prompt holds the GM's own request, as written.
+    assert str(seen[1][1].content).endswith(f"<question>{asked}</question>")
+    logged = capsys.readouterr().out
+    line = decided(logged)
+    assert (line["names"], line["searches"]) == (3, 2)
+    assert "Wizard" not in logged
+
+
+@pytest.mark.parametrize("kind", ["question", "draft"])
+def test_a_request_is_searched_with_the_names_the_book_prints_and_keeps_its_own_words_in_the_prompt(
+    stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    class Naming(FakeChatModel):
+        """Decides a request, about what English books call "Heavy Crossbow"."""
+
+        def _stream(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> Any:
+            tools = {tool["function"]["name"] for tool in kwargs.get("tools") or []}
+            if fake.INTENT_TOOL not in tools:
+                seen.append(list(messages))
+                return super()._stream(messages, stop, run_manager, **kwargs)
+            said = {"kind": kind, "names": ["Heavy Crossbow", "heavy crossbow", " "], "searches": []}
+            return self._structured(fake.INTENT_TOOL, said, "", "chatcmpl-fake", 1, anthropic=False, digest="0" * 16)
+
+    seen: list[list[BaseMessage]] = []
+    patch_models(monkeypatch, Naming)
+    searched: list[str] = []
+    find_sources = search.find_sources
+
+    def sources(job: ClaimedJob, checked: search.QuestionInput, **options: Any) -> search.Sources:
+        searched.append(checked.question)
+        return find_sources(job, replace(checked, tiers=()), **options)
+
+    monkeypatch.setattr(search, "find_sources", sources)
+    asked = "Quanto custa a besta pesada?"
+    job = claimed(stand_in, asked, [tier("system", [SRD])])
+
+    assert (run(stand_in, lib, job).result or {})["kind"] == kind
+
+    assert searched == [f"{asked} (Heavy Crossbow)"]
+    assert str(seen[0][1].content).endswith(f"<question>{asked}</question>")
+    assert "Crossbow" not in "".join(str(message.content) for message in seen[0])
+
+
+def test_the_handler_every_turn_shares_never_keeps_a_plan(stand_in: StandIn, lib: Library) -> None:
+    job = claimed(stand_in, f"{REQUEST}\nfake:names Fireball", NO_SOURCES)
+    registered = handler(stand_in, lib)
+
+    assert registered(job, threading.Event()).outcome == "done"
+
+    assert registered.answer.plan == plan.NO_PLAN
+
+
+@pytest.mark.parametrize(
+    ("parsed", "names", "searches"),
+    [
+        ({"names": [" Heavy \n Crossbow "], "searches": ["a  b"]}, ("Heavy Crossbow",), ("a b",)),
+        ({"names": ["Elf", "ELF", "", 7, None, "x" * 81, "x" * 80]}, ("Elf", "x" * 80), ()),
+        ({"names": [str(number) for number in range(9)]}, ("0", "1", "2", "3", "4", "5"), ()),
+        ({"searches": [str(number) for number in range(9)] + ["y" * 201]}, (), ("0", "1", "2", "3")),
+        ({"names": "Elf", "searches": {"a": "b"}}, (), ()),
+        ("Elf", (), ()),
+        (None, (), ()),
+    ],
+)
+def test_a_plan_keeps_only_texts_worth_searching(
+    parsed: object, names: tuple[str, ...], searches: tuple[str, ...]
+) -> None:
+    found = plan.checked_plan(parsed, searches=True)
+    assert (found.names, found.searches) == (names, searches)
+    assert plan.checked_plan(parsed, searches=False).searches == ()
+    # What the GM asked about is never printed.
+    assert "Elf" not in repr(found) and "Crossbow" not in repr(found)
+
+
+def test_a_name_the_text_already_holds_is_not_added_again() -> None:
+    assert plan.with_names("besta pesada", ["Heavy Crossbow", "BESTA"]) == "besta pesada (Heavy Crossbow)"
+    assert plan.with_names("besta pesada", ["besta"]) == "besta pesada"
+    assert plan.with_names("besta pesada", []) == "besta pesada"
+    # Only whole words hold a name: a Portuguese word often begins with the English one.
+    assert plan.with_names("uma elfa druida", ["Elf", "Druid"]) == "uma elfa druida (Elf, Druid)"
+    assert plan.with_names("a half-elf, please", ["Half-Elf"]) == "a half-elf, please"
+
+
+def test_a_text_too_long_to_embed_is_dropped_for_the_next_shorter_one(
+    stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = claimed(stand_in, "E o alcance?", [tier("system", [SRD])])
+    checked = search.question_input(job.input)
+    searched: list[str] = []
+    longest = len("alcance da besta pesada")
+
+    def sources(_job: ClaimedJob, asked: search.QuestionInput, **_options: Any) -> search.Sources:
+        searched.append(asked.question)
+        if len(asked.question) > longest:
+            raise search.SearchFailed(QUESTION_TOO_LONG, retry=False)
+        return search.Sources([])
+
+    monkeypatch.setattr(search, "find_sources", sources)
+    handler_ = replace(handler(stand_in, lib).answer, plan=plan.SearchPlan(("Heavy Crossbow",)))
+    log = TraceLog("test", job.trace_id)
+
+    handler_._searched(job, checked, standalone.Standalone("alcance da besta pesada", True), log)
+    assert searched == ["alcance da besta pesada (Heavy Crossbow)", "alcance da besta pesada"]
+
+    searched.clear()
+    handler_._searched(job, checked, standalone.Standalone("alcance da besta muito pesada", True), log)
+    assert searched[-1] == "E o alcance?"
+    assert len(searched) == 3
+
+
+def test_only_the_story_assistant_may_invent_and_it_lists_what_it_invented() -> None:
+    rule = turn.AREA_RULES["stories"]
+    for said in (
+        "In this assistant you may also invent",
+        "Invent no rule, number, statistic or ability",
+        "Use a source only when it fits the kind of story",
+        "Take no name, place or event that you know from a published game, book or setting",
+        "'Inventado nesta história' in Portuguese, 'Invented in this story' in English",
+        "Write no marker after what you invented",
+    ):
+        assert said in rule, said
+    for area, other in turn.AREA_RULES.items():
+        assert area == "stories" or "invent" not in other
+    for prompt in (answer.SYSTEM_PROMPT, draft.DRAFT_PROMPT):
+        assert "you may also invent" not in prompt
