@@ -17,7 +17,7 @@ import pytest
 from docling_core.types.doc.base import BoundingBox, CoordOrigin
 from PIL import Image
 
-from gmshield_worker.ingestion import layout
+from gmshield_worker.ingestion import layout, passages
 
 WIDTH, HEIGHT = 600.0, 800.0
 
@@ -106,6 +106,114 @@ def test_an_item_over_two_pages_gives_each_page_its_own_part() -> None:
     )
     records = layout.page_records(result([spanning], [page(1, []), page(2, [])]), offset=1)
     assert [record["blocks"][0]["text"] for record in records] == ["Ends here.", "Goes on."]
+
+
+def stat_block() -> tuple[list[SimpleNamespace], list[SimpleNamespace]]:
+    """A monster's page as Docling reads the SRD's: the tinted box of its statistics is a picture without text."""
+    items = [
+        item("section_header", "Owlbear", provenance(1, bottom_left(320, 100, 420, 120)), level=1),
+        item("picture", "", provenance(1, bottom_left(318, 130, 540, 240))),
+        item("text", "Skills Perception +5", provenance(1, bottom_left(320, 250, 500, 270))),
+    ]
+    cells = [
+        cell("Owlbear", 320, 102, 420, 118),
+        cell("Large Monstrosity, Unaligned", 320, 134, 450, 146),
+        cell("AC 13", 320, 150, 350, 162),
+        cell("Initiative +1 (11)", 420, 150, 500, 162),
+        cell("HP 59 (7d10 + 21)", 320, 166, 430, 178),
+        cell("Skills Perception +5", 320, 252, 500, 268),
+        cell("System Reference Document", 60, 770, 220, 782),
+    ]
+    return items, cells
+
+
+def test_a_picture_block_without_text_holds_the_lines_that_lie_in_it() -> None:
+    items, cells = stat_block()
+    [record] = layout.page_records(result(items, [page(1, cells)]), offset=313)
+    assert [(block["label"], block["text"]) for block in record["blocks"]] == [
+        ("section_header", "Owlbear"),
+        ("picture", "Large Monstrosity, Unaligned\nAC 13 Initiative +1 (11)\nHP 59 (7d10 + 21)"),
+        ("text", "Skills Perception +5"),
+    ]
+    assert len(record["lines"]) == len(cells)
+
+
+def test_the_lines_of_a_picture_reach_the_passage_of_its_section() -> None:
+    items, cells = stat_block()
+    [record] = layout.page_records(result(items, [page(1, cells)]), offset=313)
+    cutter = passages.PdfCutter()
+    cutter.page(record)
+    cut, _outline = cutter.finish()
+    [whole] = cut
+    assert whole["sectionPath"] == ["Owlbear"]
+    assert whole["text"] == (
+        "Owlbear\nLarge Monstrosity, Unaligned\nAC 13 Initiative +1 (11)\nHP 59 (7d10 + 21)\nSkills Perception +5"
+    )
+
+
+def test_a_line_another_block_holds_is_never_repeated_by_a_picture() -> None:
+    items = [
+        item("picture", "", provenance(1, bottom_left(60, 60, 540, 400))),
+        item("picture", "", provenance(1, bottom_left(60, 60, 540, 400))),
+        item("text", "A caption inside the picture.", provenance(1, bottom_left(60, 80, 540, 100))),
+    ]
+    cells = [cell("A caption inside the picture.", 60, 82, 540, 98), cell("The old bridge road", 60, 200, 200, 212)]
+    [record] = layout.page_records(result(items, [page(1, cells)]), offset=1)
+    assert [block["text"] for block in record["blocks"]] == [
+        "The old bridge road",
+        "",
+        "A caption inside the picture.",
+    ]
+
+
+def test_the_cells_of_a_table_are_never_repeated_by_a_picture_around_it() -> None:
+    grid = [[SimpleNamespace(text="Broad sword"), SimpleNamespace(text="Fifteen gold")]]
+    items = [
+        item("picture", "", provenance(1, bottom_left(60, 60, 540, 400))),
+        item("table", "", provenance(1, bottom_left(60, 80, 540, 200)), data=SimpleNamespace(grid=grid)),
+    ]
+    cells = [cell("Broad sword", 60, 90, 200, 102), cell("Fifteen gold", 300, 90, 400, 102)]
+    [record] = layout.page_records(result(items, [page(1, cells)]), offset=1)
+    assert [block["text"] for block in record["blocks"]] == ["", ""]
+    assert record["blocks"][1]["rows"] == [["Broad sword", "Fifteen gold"]]
+
+
+@pytest.mark.parametrize(
+    "marks",
+    [[], ["| ~", ".", "ii —"], ["A", "B", "1", "2"], ["Old bridge"], ["wwwww. ,,, ~~~ ||| ... === *** aaa bbb"]],
+)
+def test_a_drawing_whose_marks_are_not_words_stays_without_text(marks: list[str]) -> None:
+    items = [item("picture", "", provenance(1, bottom_left(60, 60, 540, 400)))]
+    cells = [cell(mark, 60, 80 + 20 * index, 200, 92 + 20 * index) for index, mark in enumerate(marks)]
+    [record] = layout.page_records(result(items, [page(1, cells)]), offset=1)
+    assert record["blocks"][0]["text"] == ""
+
+
+def test_a_short_box_of_statistics_is_text_and_goes_to_the_box_it_is_printed_in() -> None:
+    items = [
+        item("picture", "", provenance(1, bottom_left(0, 0, 600, 800))),
+        item("section_header", "Owlbear", provenance(1, bottom_left(320, 100, 420, 120)), level=1),
+        item("picture", "", provenance(1, bottom_left(318, 130, 540, 240))),
+    ]
+    cells = [cell("CA 13", 320, 150, 350, 162), cell("PV 59 (7d10 + 21)", 320, 166, 430, 178)]
+    cells.append(cell("Deslocamento 12 m", 320, 182, 430, 194))
+    [record] = layout.page_records(result(items, [page(1, cells)]), offset=1)
+    assert [block["text"] for block in record["blocks"]] == [
+        "",
+        "Owlbear",
+        "CA 13\nPV 59 (7d10 + 21)\nDeslocamento 12 m",
+    ]
+
+
+def test_the_words_of_a_scan_join_their_rows_and_columns_never_mix() -> None:
+    words = [
+        {"text": "Armor", "box": [0.1, 0.10, 0.2, 0.12]},
+        {"text": "Class", "box": [0.21, 0.101, 0.3, 0.121]},
+        {"text": "15", "box": [0.31, 0.10, 0.33, 0.12]},
+        {"text": "Speed", "box": [0.1, 0.13, 0.2, 0.15]},
+        {"text": "Another column", "box": [0.6, 0.10, 0.7, 0.12]},
+    ]
+    assert layout.rows_of(words) == "Armor Class 15\nSpeed\nAnother column"
 
 
 def test_the_child_refuses_bad_arguments_without_writing(tmp_path: Path) -> None:

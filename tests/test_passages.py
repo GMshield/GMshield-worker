@@ -208,6 +208,73 @@ def test_a_monster_bookmark_enters_at_its_heading_and_its_traits_sit_under_it() 
     ]
 
 
+def test_a_box_of_statistics_that_opens_with_its_monsters_name_is_never_under_the_monster_before_it() -> None:
+    # The SRD, pages 319 and 347: the layout model takes the name into the tinted box, a picture or a table.
+    crab, crocodile, dragon = "Claw. It pinches.", "AC 12\nHP 13 (2d10 + 2)", ["AC 22", "HP 507 (26d20 + 234)"]
+    spanned = ["Ancient Red Dragon", "Ancient Red Dragon"]
+    found, outline = cut_pdf(
+        pdf_page(
+            347,
+            block("Crab", 1),
+            block("Actions", 1),
+            block(crab),
+            block(f"Crocodile\n{crocodile}", label="picture"),
+            block("Traits", 1),
+            block("Hold Breath. It holds its breath."),
+            block("", label="table", rows=[spanned, dragon]),
+        ),
+        bookmarks=(
+            Bookmark("Animals", 0, 347),
+            Bookmark("Crab", 1, 347),
+            Bookmark("Crocodile", 1, 347),
+            Bookmark("Ancient Red Dragon", 1, 347),
+        ),
+    )
+    by_path = {tuple(item["sectionPath"]): item["text"] for item in found}
+    assert by_path["Animals", "Crab", "Actions"] == f"Actions\n{crab}"
+    assert by_path["Animals", "Crocodile"] == f"Crocodile\n{crocodile}"
+    assert by_path["Animals", "Crocodile", "Traits"].endswith("Hold Breath. It holds its breath.")
+    assert "AC 22 | HP 507 (26d20 + 234)" in by_path["Animals", "Ancient Red Dragon"]
+    assert [entry["title"] for entry in outline if entry["level"] == 2][-2:] == ["Crocodile", "Ancient Red Dragon"]
+
+
+def test_a_text_that_only_opens_with_a_bookmarks_title_does_not_place_it() -> None:
+    found, _outline = cut_pdf(
+        pdf_page(5, block("Crab", 1), block("Crocodile\nswims near the crab."), block("", label="picture")),
+        bookmarks=(Bookmark("Crab", 0, 5), Bookmark("Crocodile", 0, 5)),
+    )
+    assert [item["sectionPath"] for item in found] == [["Crab"]]
+
+
+def test_a_title_a_block_holds_twice_is_that_title() -> None:
+    found, outline = cut_pdf(
+        pdf_page(329, block("Sprite", 1), block("Spy  Spy", 1), block("AC 12")),
+        bookmarks=(Bookmark("Monsters", 0, 329), Bookmark("Sprite", 1, 329), Bookmark("Spy", 1, 329)),
+    )
+    assert paths(found) == {"Sprite": ["Monsters", "Sprite"], "Spy  Spy": ["Monsters", "Spy"]}
+    assert [entry["title"] for entry in outline] == ["Monsters", "Sprite", "Spy"]
+
+
+def test_a_doubled_title_still_matches_itself_and_its_running_header() -> None:
+    found, outline = cut_pdf(
+        pdf_page(5, block("Intro", 1), block("Bora Bora", 1), block("An island.")),
+        bookmarks=(Bookmark("Intro", 0, 5), Bookmark("Bora Bora", 0, 5)),
+    )
+    assert paths(found) == {"Intro": ["Intro"], "Bora Bora": ["Bora Bora"]}
+    assert [entry["title"] for entry in outline] == ["Intro", "Bora Bora"]
+    # With no bookmark, a running header that repeats the heading opens nothing.
+    _found, outline = cut_pdf(pdf_page(1, block("Spy Spy", 1), block("One.")), pdf_page(2, block("Spy Spy", 1)))
+    assert len(outline) == 1
+
+
+def test_a_table_past_the_heading_of_a_later_bookmark_does_not_place_an_earlier_one() -> None:
+    found, _outline = cut_pdf(
+        pdf_page(5, block("Crab", 1), block("It pinches."), block("", label="table", rows=[["Bat"], ["AC 12"]])),
+        bookmarks=(Bookmark("Bat", 0, 5), Bookmark("Crab", 0, 5)),
+    )
+    assert {tuple(item["sectionPath"]) for item in found} == {("Crab",)}
+
+
 def test_a_heading_already_in_the_path_is_an_ordinary_block() -> None:
     # A running header repeats the current heading on every page; an outer bookmark's title comes back as a heading.
     found, outline = cut_pdf(
