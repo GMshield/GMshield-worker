@@ -34,7 +34,7 @@ from langchain_core.outputs import ChatGenerationChunk
 from qdrant_client import QdrantClient
 
 from gmshield_worker.backend.client import ClaimedJob, JobsApi, Outcome
-from gmshield_worker.lanes import answer, draft, handlers
+from gmshield_worker.lanes import answer, draft, handlers, plan
 from gmshield_worker.log import TraceLog, new_trace_id
 from gmshield_worker.models import documents, fake
 from gmshield_worker.models.fake import FakeChatModel
@@ -170,8 +170,8 @@ def test_the_draft_prompt_asks_for_a_cited_markdown_draft_from_the_sources_alone
         "use the campaign tier's version only and offer no alternative",
         "Write no [[tier:...]] marker",
         "language of the request",
-        "If the request holds no content of the GM's own and nothing in the sources fits the request, say so in one "
-        "sentence and add nothing else",
+        "If the request holds no content of the GM's own and nothing in the sources fits the request, say in one "
+        "sentence that you found nothing for it in the sources, and add nothing else",
     ):
         assert asked in prompt, asked
     assert "[[tier:model]]" not in prompt
@@ -204,7 +204,7 @@ def test_the_drafts_model_knowledge_rule_allows_one_uncited_model_paragraph_afte
         "[[tier:model]] paragraph",
         "drawn neither from the GM's own content nor from a passage or a record",
         "keep the GM's own content as the GM gave it and out of that paragraph",
-        "say in one sentence that nothing in the sources fits the request",
+        "say in one sentence that you found nothing for the request in the sources",
     ):
         assert said in rule, said
     assert "answer" not in rule.lower()
@@ -917,8 +917,8 @@ FIT_TIERS = [tier("system", [FIT_SOURCE, GUIDE_SOURCE])]
 
 def fit_ollama(request: httpx.Request) -> httpx.Response:
     body = json.loads(request.content)
-    guidance = embedding.query_input(draft.GUIDANCE_QUERY)
-    vectors = [GUIDE_VECTOR if text == guidance else OTHER_VECTOR for text in body["input"]]
+    guidance = {embedding.query_input(query) for query in draft.GUIDANCE_QUERIES}
+    vectors = [GUIDE_VECTOR if text in guidance else OTHER_VECTOR for text in body["input"]]
     return httpx.Response(200, json={"model": body["model"], "embeddings": vectors})
 
 
@@ -1023,19 +1023,23 @@ def test_the_fit_rules_are_instructions_only_with_no_digit_and_open_with_the_fak
         "the system's own difficulty rule as the sources give it",
         "the party's size and level in the user's message",
         "invent no scale",
-        "write one sentence saying so, and give no tier, rarity or difficulty label",
+        "write one sentence saying that you did not find it in the sources, and give no tier, rarity or difficulty "
+        "label",
+        "start with the gear, the equipment or the treasure that the sources' own entry of the creature lists",
+        "When it is beyond the hardest difficulty the sources give that party, say so plainly in a line of its own "
+        "right after the heading",
         "'Base do ajuste' in Portuguese, 'Basis of the fit' in English",
         "The last part of such a draft itself, before anything else you may be allowed to add after the draft",
-        "When the one sentence saying that nothing in the sources fits the request is the whole answer, it has no such "
-        "heading",
-        "beyond the items that the GM's own content names",
+        "When the one sentence saying that you found nothing in the sources for the request is the whole answer, it "
+        "has no such heading",
+        "beyond it and the items that the GM's own content names",
         "'não definido'",
         "[[<passage id>]] or [[<record id>]] of each source that gave the treasure or difficulty guidance",
     ):
         assert said in rules, said
     # No scale, table or formula: not a digit anywhere in the prompt, nor in the guidance query.
     assert not any(character.isdigit() for character in prompt)
-    assert not any(character.isdigit() for character in draft.GUIDANCE_QUERY)
+    assert not any(character.isdigit() for query in draft.GUIDANCE_QUERIES for character in query)
     assert fake.FIT_MARKER not in answer.SYSTEM_PROMPT
     assert fake.FIT_MARKER not in draft.DRAFT_MODEL_KNOWLEDGE_RULE
 
@@ -1165,6 +1169,49 @@ def test_a_failed_guidance_pass_leaves_the_draft_its_first_sources(
     lines = log_lines(capsys.readouterr().out)
     warned = [line for line in lines if line["event"] == draft.GUIDANCE_UNAVAILABLE]
     assert [(line["code"], line["retry"]) for line in warned] == [(search.STORE_UNAVAILABLE, True)]
+
+
+def test_a_planned_search_that_fails_never_costs_the_guidance_and_a_refused_one_not_the_next(
+    stand_in: StandIn, fit_lib: QdrantClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tried: list[str] = []
+    refused: dict[str, bool] = {}
+
+    def guidance(
+        job: ClaimedJob, checked: search.QuestionInput, query: str, found: search.Sources, **_options: Any
+    ) -> search.Sources:
+        tried.append(query)
+        if query in refused:
+            raise search.SearchFailed("code", retry=refused[query])
+        return search.Sources([*found.passages, search.Handed(query, "system", 1, query, [])], found.records)
+
+    monkeypatch.setattr(search, "find_sources", lambda *_a, **_k: search.Sources([]))
+    monkeypatch.setattr(search, "find_guidance", guidance)
+    job = claimed(stand_in, LOOT, FIT_TIERS)
+    planned = plan.SearchPlan(searches=("one", "two", "three"))
+    api = JobsApi(stand_in.url, CREDENTIAL)
+    embedder = embedding.Embedder("http://stand-in-ollama:11434", transport=httpx.MockTransport(fit_ollama))
+    handler = draft.DraftJob(api, embedder, lambda: local(library().spy), FAKE, plan=planned)
+    checked = search.question_input(job.input)
+
+    def handed() -> list[str]:
+        tried.clear()
+        sources = handler.sources(job, checked, TraceLog("test", job.trace_id))
+        return [item.passage_id for item in sources.passages]
+
+    guided = list(draft.GUIDANCE_QUERIES)
+    assert handed() == tried == [*guided, "one", "two", "three"]
+    # The query's own failure (a text too long): the next one still runs.
+    refused["one"] = False
+    assert handed() == [*guided, "two", "three"]
+    # A service that is down: no more is tried, and what was found stays.
+    refused["one"] = True
+    assert handed() == guided
+    assert tried == [*guided, "one"]
+    # No planned search starts once the time is spent.
+    refused.clear()
+    monkeypatch.setattr(draft, "PLANNED_SECONDS", -1.0)
+    assert handed() == tried == guided
 
 
 def test_an_answer_runs_no_guidance_pass(

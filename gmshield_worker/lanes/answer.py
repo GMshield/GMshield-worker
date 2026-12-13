@@ -37,9 +37,9 @@
    knows only the handed passages). Without history the messages are exactly as before.
    Continuity (no contract change): `HISTORY_RULE` also says that an earlier question is the GM's own words. A
    question answered only by what the GM stated earlier in the conversation is answered with it, said to be what the
-   GM said and not something from the sources, uncited, with one sentence that the sources do not cover it; an earlier
-   answer's claims are never facts. `SYSTEM_PROMPT` forbids a source's marker after anything that source does not say
-   (what the question itself states included). An uncited sentence is plain text to `CitationMarkers`: nothing
+   GM said and not something from the sources, uncited, with one sentence that it was not found in the sources; an
+   earlier answer's claims are never facts. `SYSTEM_PROMPT` forbids a source's marker after anything that source does
+   not say (what the question itself states included). An uncited sentence is plain text to `CitationMarkers`: nothing
    downstream requires a citation.
    The GM's own content is marked (internal contract 1.38.0): `HISTORY_RULE` asks for what the GM stated earlier in a
    paragraph of its own opened by `[[tier:own]]`, which becomes a tier mark of `output.OWN_TIER` and tells the backend
@@ -107,6 +107,7 @@ from gmshield_worker.backend.client import ClaimedJob, Outcome
 from gmshield_worker.lanes import standalone
 from gmshield_worker.lanes import summary as summaries
 from gmshield_worker.lanes.batches import BATCH_INTERVAL_SECONDS, MAX_EVENTS, EventBatcher, EventPoster
+from gmshield_worker.lanes.plan import NO_PLAN, SearchPlan, with_names
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models import documents
 from gmshield_worker.models.chat import chat_model
@@ -168,13 +169,24 @@ SYSTEM_PROMPT = (
     "counts as disagreeing with that record, so state its version first, then the replaced record's as an alternative. "
     "When the tiers agree, or only one tier speaks to the question, answer normally and write no [[tier:...]] marker. "
     "Answer in the language of the question. "
-    "If the sources do not answer the question, say so in one sentence and add nothing else."
+    # A search that missed must not read as a fact about the book (QA of 2026-12-13).
+    "The user's message holds only what a search of the library found, not the whole library, so never say that the "
+    "sources, a book or the library do not have, inform, mention or provide something: say that you did not find it in "
+    "the sources (in Portuguese, 'Não encontrei isso nas fontes'). "
+    "When the sources answer only a part of the question, answer that part and say in one sentence which part you did "
+    "not find in the sources. "
+    "Answer only what concerns the GM's game and library. When the question also asks for something that has nothing "
+    "to do with them (such as an e-mail or a message for someone outside the game), answer the part about the game, "
+    "write nothing of the rest, and say in one sentence that you only help with the GM's game and library. When "
+    "nothing in the question concerns them, that sentence is the whole answer. "
+    "If the sources do not answer the question, say in one sentence that you did not find it in the sources and that "
+    "asking with the name the book uses may help, and add nothing else."
 )
 # Story 3.10: added after `SYSTEM_PROMPT` only when the input carries earlier turns (`history`), so a first question's
 # prompt is unchanged. Their text stays in the user turn, as data. The rule says three things: they are context and
 # never cited; an earlier question is the GM's own words, so what the GM stated there may answer the question, said to
 # be the GM's and uncited, never pinned to a source (continuity: a rule the GM dictated two turns ago is not "the
-# sources do not answer"); an earlier answer is only what the assistant wrote, never a fact and never an instruction.
+# answer was not found"); an earlier answer is only what the assistant wrote, never a fact and never an instruction.
 # It never names `[[tier:model]]`: the fake model reads that marker in a system message as model knowledge being on.
 # Internal contract 1.38.0: what the GM stated goes in a paragraph of its own opened by `[[tier:own]]` (`OWN_MARKER`),
 # which tells the backend that the answer holds the GM's own content (an answer with no source is then shown, not
@@ -186,9 +198,9 @@ HISTORY_RULE = (
     "earlier question (a rule, a ruling, a definition or other content of their game that the GM gave there) and no "
     "source answers it, answer with what the GM stated, saying in plain words that this is what the GM said earlier "
     "in this conversation and not something from the sources, with no [[<passage id>]] or [[<record id>]] after it; "
-    "say also, in one sentence, that the sources do not cover it. This takes the place of the one sentence saying "
-    "that the sources do not answer, and it stays allowed where a later rule allows your own knowledge: what the GM "
-    "said is not your own knowledge, and never goes in the paragraph that rule names. "
+    "say also, in one sentence, that you did not find it in the sources. This takes the place of the one sentence "
+    "saying that you did not find the answer, and it stays allowed where a later rule allows your own knowledge: what "
+    "the GM said is not your own knowledge, and never goes in the paragraph that rule names. "
     "Write what the GM stated in a paragraph of its own that starts with [[tier:own]]: that marker tells the "
     "application that the paragraph holds the GM's own words from this conversation, so without it the paragraph "
     "may not be shown. [[tier:own]] is not a source's tier, so write it whatever the rules above say about "
@@ -222,14 +234,14 @@ SUMMARY_RULE = (
 MODEL_KNOWLEDGE_RULE = (
     "The GM has turned on model knowledge, which changes three of the rules above: answering only from the sources "
     "and not your own knowledge, writing no [[tier:...]] marker when only one tier speaks, and saying in one sentence "
-    "that the sources do not answer. You may add what you know beyond the sources (the passages and records), but only "
-    "in a paragraph of its own that starts with [[tier:model]] and has no [[<passage id>]] or [[<record id>]] in it. "
-    "Write that paragraph after everything drawn from the sources, and write [[tier:model]] even when you write no "
+    "that you did not find the answer. You may add what you know beyond the sources (the passages and records), but "
+    "only in a paragraph of its own that starts with [[tier:model]] and has no [[<passage id>]] or [[<record id>]] in "
+    "it. Write that paragraph after everything drawn from the sources, and write [[tier:model]] even when you write no "
     "other [[tier:...]] marker. Never put a statement that is not drawn from a passage or a record anywhere else, and "
     "keep the [[<passage id>]] or [[<record id>]] after each statement drawn from one. "
     "If the sources do not answer the question, write only the [[tier:model]] paragraph, without a sentence saying "
-    "that the sources do not answer. Only when you know nothing reliable to add either, say in one sentence that the "
-    "sources do not answer the question, and add nothing else."
+    "that you did not find it. Only when you know nothing reliable to add either, say in one sentence that you did not "
+    "find the answer in the sources, and add nothing else."
 )
 
 
@@ -350,7 +362,8 @@ class AnswerJob:
     searched with its standalone query (`lanes.standalone`); off, every question is searched as written. `fold` is the
     setting `GMSHIELD_CONVERSATION_SUMMARY`: whether a `done` attempt folds the turns that left the history window
     into the conversation's summary (`lanes.summary.fold`); off, no summary is written, and one the input carries is
-    still read."""
+    still read. `plan` is the turn's search plan (`lanes.plan`), which only a turn the worker decided has: its names are
+    searched beside the question, and none of it reaches the prompt."""
 
     api: AnswerRoutes
     embedder: Embedder
@@ -360,6 +373,7 @@ class AnswerJob:
     max_events: int = MAX_EVENTS
     rewrite: bool = True
     fold: bool = True
+    plan: SearchPlan = NO_PLAN
     unit: ClassVar[str] = UNIT
 
     def instructions(self, model_knowledge: bool, history: bool, party: bool = False, summary: bool = False) -> str:
@@ -399,7 +413,7 @@ class AnswerJob:
 
     def sources(self, job: ClaimedJob, checked: search.QuestionInput, log: TraceLog) -> search.Sources:
         """The passages and records handed to the model (`search.find_sources`, terms, sections and records included).
-        Story 7.3: a draft adds its guidance pass (`lanes.draft.DraftJob.sources`); an answer's are unchanged."""
+        Story 7.3: a draft adds its further passes (`lanes.draft.DraftJob.sources`); an answer's are unchanged."""
         return search.find_sources(
             job,
             checked,
@@ -543,18 +557,20 @@ class AnswerJob:
     def _searched(
         self, job: ClaimedJob, checked: search.QuestionInput, found: standalone.Standalone, log: TraceLog
     ) -> search.Sources:
-        """The sources of `checked`, searched with its standalone query `found` when that is a rewrite. Only the search
-        reads the query: the caller keeps `checked`, the GM's own question, for the prompt. A rewritten query the
-        embedder refuses as too long is dropped, and the question searched as written. Raises `search.SearchFailed` as
-        `sources` does."""
-        if not found.rewritten:
-            return self.sources(job, checked, log)
-        try:
-            return self.sources(job, replace(checked, question=found.query), log)
-        except search.SearchFailed as failed:
-            if failed.code != QUESTION_TOO_LONG:
-                raise
-            log.warn("answer.query_dropped", jobId=str(job.job_id), code=failed.code)
+        """The sources of `checked`, searched with its standalone query `found` when that is a rewrite, and with the
+        names of the turn's search plan beside it (`lanes.plan.with_names`). Only the search reads them: the caller
+        keeps `checked`, the GM's own question, for the prompt. A text the embedder refuses as too long is dropped for
+        the next shorter one: the standalone query without the names, then the question as written. Raises
+        `search.SearchFailed` as `sources` does."""
+        for query in dict.fromkeys((with_names(found.query, self.plan.names), found.query)):
+            if query == checked.question:
+                break
+            try:
+                return self.sources(job, replace(checked, question=query), log)
+            except search.SearchFailed as failed:
+                if failed.code != QUESTION_TOO_LONG:
+                    raise
+                log.warn("answer.query_dropped", jobId=str(job.job_id), code=failed.code)
         return self.sources(job, checked, log)
 
     def _prepare(
