@@ -19,7 +19,9 @@ The kind is registered in every mode (`lanes/answer.py`), on the interactive lan
   LangGraph graph (`agents.graphs.answer_graph` around `AnswerWithTools` with no tools, compiled by `compile_graph`)
   with `models.chat.chat_model(job.model)`. The `SystemMessage` holds instructions only: answer only from the
   passages, write `[[<passage id>]]` after each statement, answer in the question's language, and say so in one
-  sentence when the passages do not answer. The one `HumanMessage` holds the passages as data blocks
+  sentence when the passages do not answer. A game element's name stays as its source prints it, with the translation
+  in parentheses at the first mention, and a name the GM gave is never translated (`TERMS_RULE`, which a draft's
+  prompt holds too). The one `HumanMessage` holds the passages as data blocks
   (`<passage id="…" tier="campaign" section="Magias > Fire Bolt">text</passage>`, XML-escaped, in the backend's
   tier order) inside Azure's document delimiter
   (`""" <documents>` … `</documents> """`, sent to every provider; none when no passage was found), then

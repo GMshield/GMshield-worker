@@ -120,7 +120,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from gmshield_worker.backend.client import ClaimedJob, Outcome
-from gmshield_worker.lanes.answer import DOCUMENTS_CLOSE, DOCUMENTS_OPEN, PARTY_RULE, AnswerJob
+from gmshield_worker.lanes.answer import DOCUMENTS_CLOSE, DOCUMENTS_OPEN, PARTY_RULE, TERMS_RULE, AnswerJob
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models.chat import chat_model
 from gmshield_worker.models.output import MODEL_TIER, OWN_TIER, TierMark, Usage, new_call_id
@@ -174,7 +174,9 @@ DRAFT_PROMPT = (
     "Each source has a tier: campaign (the GM's own campaign material, such as house rules and the "
     "GM's own records), system (the game system's books) or other (the GM's other materials). When sources of "
     "different tiers give the same thing differently, use the campaign tier's version only and offer no "
-    "alternative. Write no [[tier:...]] marker. Write in the language of the request. If the request holds no "
+    "alternative. Write no [[tier:...]] marker. Write in the language of the request. "
+    + TERMS_RULE
+    + "If the request holds no "
     "content of the GM's own and nothing in the sources fits the request, say in one sentence that you found nothing "
     "for it in the sources, and add nothing else. When the request also asks for something that has nothing to do with "
     "the GM's game, write only the content of the game, and say after it in one sentence that you only help with the "

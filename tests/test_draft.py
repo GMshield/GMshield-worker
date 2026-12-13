@@ -1746,3 +1746,15 @@ def test_the_proposals_user_turn_holds_the_area_only_when_given_escaped_inside_t
             "recordType": "rule",
         }
     )
+
+
+@pytest.mark.parametrize("prompt", [answer.SYSTEM_PROMPT, draft.DRAFT_PROMPT])
+def test_answers_and_drafts_keep_the_names_of_game_elements_as_the_source_prints_them(prompt: str) -> None:
+    assert prompt.count(answer.TERMS_RULE) == 1
+    assert "exactly as that source prints it" in answer.TERMS_RULE
+    assert "Never translate a name that the GM gave" in answer.TERMS_RULE
+    # The rule comes right after the one on the language, which it narrows, and runs into no neighbor.
+    before, after = prompt.split(answer.TERMS_RULE)
+    assert before.endswith(("the language of the question. ", "the language of the request. "))
+    assert after[0].isupper()
+    assert not any(character.isdigit() for character in answer.TERMS_RULE)
