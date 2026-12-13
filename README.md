@@ -115,7 +115,7 @@ model into a query that stands alone, for the search only; the answer still gets
 | `proposal.advice` | a suggestion to rename, merge or reject a proposed record type or term whose name is taken |
 
 A chat keeps its thread: the model reads the last six turns as written and a running summary of the older ones,
-which the worker updates with one small model call after each answer once turns leave that window. The summary is
+which the worker updates with one small model call after an answer, each time four turns have left that window. The summary is
 context only, never a source.
 
 When sources disagree, the campaign's version leads. The model's own knowledge is used only when the GM turns it on,

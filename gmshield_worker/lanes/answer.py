@@ -66,7 +66,8 @@
 5. The GM's stop (Story 2.6): once a batch's answer says `stop`, the model stream is closed before its next chunk
    (`stream_call`'s `should_stop`), no more events are posted, the call's usage (or its estimate) still is, and the
    outcome is `done`: a stop is the GM's choice, not a failure. `answer.ended` says `stopped=True`.
-6. The new summary (internal contract 1.37.0): when the input carries `summaryThrough` and unsummarized turns, a `done`
+6. The new summary (internal contract 1.37.0): when the input carries `summaryThrough` and at least
+   `lanes.summary.FOLD_MIN_TURNS` unsummarized turns (fewer wait, and are read as earlier turns meanwhile), a `done`
    outcome (a stopped turn's included) gets `conversationSummary` at the top level of its result, from one more small
    call made after the last batch was posted (`lanes.summary.fold`), with that call's usage. A failed or cancelled
    attempt makes no such call, the setting `GMSHIELD_CONVERSATION_SUMMARY=false` makes none either, and any failure of

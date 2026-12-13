@@ -11,8 +11,10 @@ model as escaped data under `SUMMARY_LABEL` (`summary_block`) and the unsummariz
 (`lanes.answer.user_turn`, `lanes.standalone.query_turn`, `lanes.turn.intent_turn`): context, never a source, never
 cited, never searched with.
 
-Writing it (`fold`), only when the claim carries a token and at least one unsummarized turn, the setting
-`GMSHIELD_CONVERSATION_SUMMARY` is not `false`, the attempt ended `done` (a turn the GM stopped included: the summary
+Writing it (`fold`), only when the claim carries a token and at least `FOLD_MIN_TURNS` unsummarized turns (the fold
+is made in batches: with fewer turns waiting no call is made and nothing is reported, and the model still reads those
+turns as earlier turns), the setting `GMSHIELD_CONVERSATION_SUMMARY` is not `false`, the attempt ended `done` (a turn
+the GM stopped included: the summary
 is about earlier turns) and the attempt was not cancelled:
 
 1. After the answer or the draft was written and its last batch posted (and after a draft's proposal), one structured
@@ -33,7 +35,8 @@ is about earlier turns) and the attempt was not cancelled:
    call's usage, when the provider sent one, goes with the outcome whether a summary was reported or not.
 
 The GM has read the whole answer before this call starts. The backend appends the turn's `done` event when it gets the
-outcome, so `done` (the references, the turn's actions) waits for this call: at most `FOLD_TIMEOUT_SECONDS`.
+outcome, so `done` (the references, the turn's actions) waits for this call: at most `FOLD_TIMEOUT_SECONDS`, on one
+turn in `FOLD_MIN_TURNS` once a conversation is past its history window.
 
 The line `answer.summary_folded` (under the handler's unit) carries ids, counts, lengths, a code, flags and timings,
 never a summary, a question, an answer or the token.
@@ -72,6 +75,12 @@ SUMMARY_CEILING = 2000
 # the call (a truncation or a timeout reports no summary).
 FOLD_MAX_TOKENS = 1024
 FOLD_TIMEOUT_SECONDS = 10.0
+# The fewest unsummarized turns a fold is made for. The turn's `done` waits for the fold call, so folding every turn
+# that leaves the window would delay every `done` of a long chat; in batches of four, one turn in four pays it, and the
+# summary is rewritten a quarter as often (each rewrite loses a little). The summary then lags the window by at most
+# three turns, which the model still reads in full as earlier turns. The backend hands at most twelve turns, so a
+# full hand always folds and the waiting turns always drain.
+FOLD_MIN_TURNS = 4
 SUMMARY_INVALID = "model.summary_invalid"
 MODEL_FAILED = "model.failed"
 # The label of the stored summary inside the document delimiter, wherever a prompt holds it, and the label of the
@@ -163,8 +172,9 @@ def checked_summary(parsed: object) -> str | None:
 
 
 def foldable(checked: search.QuestionInput) -> bool:
-    """Whether the input asks for a new summary: it carries a token and at least one turn to fold."""
-    return checked.summary_through is not None and bool(checked.unsummarized)
+    """Whether the input is folded: it carries a token and at least `FOLD_MIN_TURNS` turns to fold (fewer wait for a
+    later claim, and are context meanwhile)."""
+    return checked.summary_through is not None and len(checked.unsummarized) >= FOLD_MIN_TURNS
 
 
 def fold(
@@ -177,9 +187,10 @@ def fold(
 ) -> Folded:
     """The conversation's new summary, as the module says: one structured call that merges `checked`'s stored summary
     with its unsummarized turns, reported with the claim's token; nothing on any failure. No call is made for an input
-    with nothing to fold, a claim without a model or a cancelled attempt. Never raises."""
+    with nothing to fold or fewer turns than `FOLD_MIN_TURNS`, a claim without a model or a cancelled attempt. Never
+    raises."""
     through = checked.summary_through
-    if through is None or not checked.unsummarized or job.model is None or cancel.is_set():
+    if through is None or not foldable(checked) or job.model is None or cancel.is_set():
         return Folded()
     call_id = new_call_id()
     started = time.monotonic()

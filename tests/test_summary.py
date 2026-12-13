@@ -40,12 +40,15 @@ NO_SOURCES = [tier("campaign", []), tier("system", [])]
 QUESTION = "E a regra de acerto crítico que eu defini?"
 THROUGH = "7:0195a3c0-0000-7000-8000-00000000c0de"
 STORED = "O mestre definiu que um acerto crítico dobra os dados. Falou-se de <mapas> & minas."
+# Four turns: the fewest a fold is made for (`summary.FOLD_MIN_TURNS`).
 OLDER = [
     {"question": "Minha regra: crítico com 19 ou 20.", "answer": "Anotado. " + "a" * 3_000},
     {"question": "E o custo do mapa?", "answer": "Dez peças de ouro."},
+    {"question": "Quem vende o mapa?", "answer": "O cartógrafo da praça."},
+    {"question": "E a taverna?", "answer": "Fica ao lado do mercado."},
 ]
 HISTORY = [{"question": "Onde ficam as minas?", "answer": "Ao norte da cidade."}]
-EXPECTED = fake.SUMMARY_SENTENCE.format(turns=2) + fake.SUMMARY_MERGED
+EXPECTED = fake.SUMMARY_SENTENCE.format(turns=4) + fake.SUMMARY_MERGED
 
 
 def carrying(
@@ -201,7 +204,7 @@ def test_a_token_without_turns_or_turns_without_a_token_is_read_and_folds_nothin
     untold = search.question_input({**question_input(QUESTION, NO_SOURCES), **carrying(through=None)})
 
     assert alone.summary_through == THROUGH and not summary.foldable(alone)
-    assert len(untold.unsummarized) == 2 and not summary.foldable(untold)
+    assert len(untold.unsummarized) == 4 and not summary.foldable(untold)
 
 
 # ---- the prompts that read the summary
@@ -464,7 +467,7 @@ def test_a_malformed_a_blank_or_a_too_long_summary_is_no_summary_and_is_never_cu
 def test_the_fake_counts_the_turns_says_when_it_merged_and_copies_nothing() -> None:
     turns = turns_of(OLDER)
 
-    assert fake.fake_summary(summary.fold_turn(None, turns)) == {"summary": fake.SUMMARY_SENTENCE.format(turns=2)}
+    assert fake.fake_summary(summary.fold_turn(None, turns)) == {"summary": fake.SUMMARY_SENTENCE.format(turns=4)}
     assert fake.fake_summary(summary.fold_turn(STORED, turns[:1])) == {
         "summary": fake.SUMMARY_SENTENCE.format(turns=1) + fake.SUMMARY_MERGED
     }
@@ -539,8 +542,8 @@ def test_an_answer_with_turns_to_fold_reports_the_new_summary_with_the_claims_to
     assert system == [answer.system_prompt(False, True, False, True)]
     asked = next(str(m.content) for m in seen[0] if isinstance(m, HumanMessage))
     assert f"<conversation-summary>{escape(STORED)}</conversation-summary>" in asked
-    assert asked.count("<earlier-turn>") == 3
-    # The fold: instructions only, then the summary so far and the two unsummarized turns. Not the history's turn,
+    assert asked.count("<earlier-turn>") == 5
+    # The fold: instructions only, then the summary so far and every unsummarized turn handed. Not the history's turn,
     # and not this attempt's question.
     assert [str(m.content) for m in seen[1] if isinstance(m, SystemMessage)] == [summary.FOLD_PROMPT]
     folded_turn = [str(m.content) for m in seen[1] if isinstance(m, HumanMessage)]
@@ -556,11 +559,11 @@ def test_an_answer_with_turns_to_fold_reports_the_new_summary_with_the_claims_to
     assert len(lines) == 1
     line = lines[0]
     assert line["unit"] == answer.UNIT
-    assert (line["code"], line["reported"], line["merged"], line["turns"]) == ("none", True, True, 2)
+    assert (line["code"], line["reported"], line["merged"], line["turns"]) == ("none", True, True, 4)
     assert (line["storedLength"], line["length"]) == (len(STORED), len(EXPECTED))
     assert line["callId"] == outcome.usage[0].call_id
     started = next(entry for entry in log_lines(logged.out) if entry["event"] == "answer.started")
-    assert (started["summary"], started["unsummarized"], started["history"]) == (True, 2, 1)
+    assert (started["summary"], started["unsummarized"], started["history"]) == (True, 4, 1)
     for text in (STORED, EXPECTED, THROUGH, QUESTION, OLDER[0]["question"], OLDER[1]["answer"]):
         assert text not in logged.out + logged.err
 
@@ -573,7 +576,7 @@ def test_a_first_fold_has_no_summary_so_far_and_reports_what_the_turns_alone_giv
     outcome = run(answers(stand_in, lib, retrieval_fixtures.RecordedOllama()), stand_in, job)
 
     assert outcome.result == {
-        "conversationSummary": {"text": fake.SUMMARY_SENTENCE.format(turns=2), "through": THROUGH}
+        "conversationSummary": {"text": fake.SUMMARY_SENTENCE.format(turns=4), "through": THROUGH}
     }
     assert stand_in_job(stand_in, job).summaries == ["stored"]
     (line,) = folded(capsys.readouterr().out)
@@ -592,9 +595,12 @@ def test_a_first_fold_has_no_summary_so_far_and_reports_what_the_turns_alone_giv
         # Not the backend's pairing: read, never folded.
         carrying(STORED, [], THROUGH),
         carrying(STORED, OLDER, None),
+        # Fewer turns than a fold is made for: they wait for a later claim.
+        carrying(STORED, OLDER[:1], THROUGH),
+        carrying(None, OLDER[:3], THROUGH),
     ],
 )
-def test_without_a_token_or_without_turns_no_call_is_made_and_the_outcome_is_as_before(
+def test_without_a_token_or_with_fewer_turns_than_a_fold_takes_no_call_is_made_and_the_outcome_is_as_before(
     stand_in: StandIn,
     lib: Library,
     monkeypatch: pytest.MonkeyPatch,
@@ -631,7 +637,7 @@ def test_with_the_setting_off_no_summary_is_written_and_the_one_handed_is_still_
     assert len(seen) == 1
     asked = next(str(m.content) for m in seen[0] if isinstance(m, HumanMessage))
     assert f"<conversation-summary>{escape(STORED)}</conversation-summary>" in asked
-    assert asked.count("<earlier-turn>") == 3
+    assert asked.count("<earlier-turn>") == 5
     assert [str(m.content) for m in seen[0] if isinstance(m, SystemMessage)] == [
         answer.system_prompt(False, True, False, True)
     ]
@@ -646,6 +652,62 @@ def test_the_setting_reaches_every_handler_that_folds() -> None:
         assert isinstance(asked, answer.AnswerJob) and asked.fold is expected
         assert isinstance(drafted, draft.DraftJob) and drafted.fold is expected
         assert isinstance(decided, turn.TurnJob) and decided.answer.fold is expected
+
+
+def test_turns_wait_until_four_of_them_can_be_folded_and_are_read_as_earlier_turns_meanwhile(
+    stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert summary.FOLD_MIN_TURNS == 4
+    built = counted(monkeypatch)
+    seen: list[list[BaseMessage]] = []
+    model = recording(seen)
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    handler = answers(stand_in, lib, retrieval_fixtures.RecordedOllama())
+
+    # One, two and three turns waiting: the answer reads them, no call is made, nothing is reported, no extra usage.
+    for waiting in (1, 2, 3):
+        job = job_of(stand_in, carrying(older=OLDER[:waiting]))
+        assert run(handler, stand_in, job) == Outcome.done()
+        assert stand_in_job(stand_in, job).summaries == []
+        asked = next(str(m.content) for m in seen[-1] if isinstance(m, HumanMessage))
+        assert asked.count("<earlier-turn>") == waiting + len(HISTORY)
+        assert f"<conversation-summary>{escape(STORED)}</conversation-summary>" in asked
+    assert built == []
+    assert len(stand_in.usage) == 3
+    assert not folded(capsys.readouterr().out)
+
+    # The fourth: one call that folds all four with the token handed.
+    job = job_of(stand_in, carrying())
+    outcome = run(handler, stand_in, job)
+
+    assert outcome.result == {"conversationSummary": {"text": EXPECTED, "through": THROUGH}}
+    assert len(built) == 1 and len(outcome.usage) == 1
+    assert stand_in_job(stand_in, job).summaries == ["stored"]
+    (line,) = folded(capsys.readouterr().out)
+    assert line["turns"] == 4
+
+
+def test_a_full_hand_of_twelve_turns_is_always_folded_so_the_waiting_turns_drain(
+    stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The backend hands the twelve oldest unfolded turns and no more: were a full hand not folded, the turns past
+    # them would never be offered.
+    assert summary.FOLD_MIN_TURNS <= search.MAX_UNSUMMARIZED == 12
+    seen: list[list[BaseMessage]] = []
+    model = recording(seen)
+    monkeypatch.setattr(summary, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
+    twelve = [{"question": f"Pergunta {number}?", "answer": f"Resposta {number}."} for number in range(12)]
+    job = job_of(stand_in, carrying(None, twelve))
+
+    outcome = run(answers(stand_in, lib, retrieval_fixtures.RecordedOllama()), stand_in, job)
+
+    assert outcome.result == {
+        "conversationSummary": {"text": fake.SUMMARY_SENTENCE.format(turns=12), "through": THROUGH}
+    }
+    assert stand_in_job(stand_in, job).summaries == ["stored"]
+    assert [str(m.content) for m in seen[0] if isinstance(m, HumanMessage)] == [
+        summary.fold_turn(None, turns_of(twelve))
+    ]
 
 
 # ---- a failure of the call never fails the turn
@@ -665,7 +727,7 @@ def test_a_refused_a_truncated_an_unavailable_or_a_too_long_summary_reports_noth
     stand_in: StandIn, lib: Library, capsys: pytest.CaptureFixture[str], case: tuple[str, str, int]
 ) -> None:
     directive, code, usages = case
-    older = [{"question": f"{directive}\nMinha regra: crítico com 19 ou 20.", "answer": "Anotado."}]
+    older = [{"question": f"{directive}\nMinha regra: crítico com 19 ou 20.", "answer": "Anotado."}, *OLDER[1:]]
     job = job_of(stand_in, carrying(older=older))
 
     outcome = run(answers(stand_in, lib, retrieval_fixtures.RecordedOllama()), stand_in, job)
@@ -677,7 +739,7 @@ def test_a_refused_a_truncated_an_unavailable_or_a_too_long_summary_reports_noth
     assert stand_in_job(stand_in, job).summaries == []
     assert len(stand_in.usage) == 1 + usages
     (line,) = folded(capsys.readouterr().out)
-    assert (line["code"], line["reported"], line["length"], line["turns"]) == (code, False, 0, 1)
+    assert (line["code"], line["reported"], line["length"], line["turns"]) == (code, False, 0, 4)
 
 
 @pytest.mark.parametrize(
@@ -834,7 +896,7 @@ def test_a_draft_reports_its_proposal_and_the_summary_side_by_side_with_both_cal
 
 
 def test_a_draft_whose_fold_fails_keeps_its_proposal(stand_in: StandIn, lib: Library) -> None:
-    older = [{"question": f"{fake.SUMMARY_REFUSAL} Minha regra.", "answer": "Anotado."}]
+    older = [{"question": f"{fake.SUMMARY_REFUSAL} Minha regra.", "answer": "Anotado."}, *OLDER[1:]]
     request = "fake:draft rule Acerto crítico\nRegistre a regra de acerto crítico"
     job = job_of(stand_in, {**carrying(older=older), "recordTypes": ["rule"]}, kind=draft.KIND, text=request)
     handler = draft.DraftJob(

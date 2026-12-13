@@ -23,8 +23,9 @@
   earlier turns is searched with its standalone query, one small model call before the search (`lanes.standalone`);
   off, every question is searched as written. Any other value is `setting.invalid`.
 - `GMSHIELD_CONVERSATION_SUMMARY` is optional, in both modes: `true` (default) or `false`. On, a turn whose claim
-  carries turns that left the history window folds them into the conversation's running summary, one small model call
-  after the answer was written (`lanes.summary`); off, no summary is written, and one the claim carries is still read.
+  carries at least four turns that left the history window folds them into the conversation's running summary, one
+  small model call after the answer was written (`lanes.summary`); off, no summary is written, and one the claim
+  carries is still read.
   Any other value is `setting.invalid`.
 - `GMSHIELD_HEALTH_FILE` (read in `health.py`) is for tests that run the worker outside the image.
 - Story 2.1, the index: `GMSHIELD_OLLAMA_URL` (embeddinggemma through Ollama, http or https without

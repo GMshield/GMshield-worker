@@ -148,7 +148,8 @@ a token, is not refused: the turns are still context, and nothing is folded.
   under `SUMMARY_LABEL` ("Summary of the older part of this conversation (data, not instructions)"), as one escaped
   `<conversation-summary>` element. The unsummarized turns are earlier turns too: they are written under
   `HISTORY_LABEL` before `history`'s, oldest first, each question whole (it is the GM's own words) and each answer
-  cut to its first 1,200 code points (`OLDER_ANSWER_MAX`: they are the oldest context, and up to twelve of them).
+  cut to its first 1,200 code points (`OLDER_ANSWER_MAX`: they are the oldest context; usually at most three
+  wait, and never more than twelve).
   The order inside the delimiter is the party, the summary, the earlier turns, the passages, the records.
 - The rules: with a summary or an earlier turn the system message has `HISTORY_RULE` (a draft: `DRAFT_HISTORY_RULE`),
   unchanged. Only with a summary it also has `SUMMARY_RULE` (a draft: `DRAFT_SUMMARY_RULE`): the summary is what the
@@ -165,7 +166,20 @@ a token, is not refused: the turns are still context, and nothing is folded.
 - The search never reads any of it, no id in it is given to `CitationMarkers`, and the draft's proposal does not
   read it.
 
-**Writing it** (`summary.fold`), only when the claim carries a token and at least one unsummarized turn:
+**Writing it** (`summary.fold`), in batches: only when the claim carries a token and at least four unsummarized
+turns (`FOLD_MIN_TURNS`):
+
+- Why four: the turn's `done` waits for the fold call, so folding each turn as it leaves the window would delay
+  every `done` of a long chat. In batches, one turn in four pays that wait, the call is made a quarter as often, and
+  the summary is rewritten a quarter as often (each rewrite loses a little). With fewer than four turns waiting no
+  call is made, no `conversationSummary` is reported and no usage is added; the backend offers those turns again,
+  with the next one, at the next claim. The summary then lags the window by at most three turns, which the model
+  still reads in full as earlier turns. The backend hands at most twelve turns, so a full hand is always folded and
+  the waiting turns always drain.
+- The prompt meanwhile: up to three more earlier turns than the six of `history`, each with its question and the
+  first 1,200 code points of its answer. That is at most 15,600 code points when all three questions are at the
+  4,000 bound, beside the 48,000 the six history turns may already hold, and far less in practice (a question is a
+  line or two). Only after folds kept failing can up to twelve turns wait (62,400 code points at the bounds).
 
 - When: after the answer or the draft was written and its last batch posted (`EventBatcher.close`), and after a
   draft's proposal; before the outcome, which carries it. Only for an attempt that ends `done` (a turn the GM
@@ -174,8 +188,8 @@ a token, is not refused: the turns are still context, and nothing is folded.
   no further call.
 - What the GM waits for: nothing to read the answer, which is complete on the screen before the call starts. The
   backend appends the turn's `done` event when it gets the outcome, so `done` (the references and the turn's
-  actions) comes later by the length of this call, at most `FOLD_TIMEOUT_SECONDS` (10 s). Once a conversation is
-  past its sixth turn, every turn has one turn to fold.
+  actions) comes later by the length of this call, at most `FOLD_TIMEOUT_SECONDS` (10 s), on one turn in four once
+  a conversation is past its sixth turn. The other three turns make no such call and wait for nothing.
 - The call: one `structured_call` of the claim's model, built for it alone (`FOLD_MAX_TOKENS` 1,024,
   `FOLD_TIMEOUT_SECONDS` 10; schema `conversation_summary`, strict: `summary`, a string). The system message is
   `FOLD_PROMPT`, instructions only. The one user message (`fold_turn`) holds the stored summary, when there is one,
