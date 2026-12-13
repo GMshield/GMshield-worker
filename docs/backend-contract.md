@@ -82,6 +82,7 @@ each is simply absent until the backend reaches the version named.
 | 1.35.0 | `proposal.advice` | [conversation jobs](conversation-jobs.md#advice-on-a-proposal-whose-name-is-taken-proposaladvice) |
 | 1.36.0 | `rules` as a `conversation.turn` area (a description only) | [conversation jobs](conversation-jobs.md#a-turn-the-worker-decides-on-conversationturn) |
 | 1.37.0 | the conversation's running summary (`summary`, `unsummarized`, `summaryThrough`; `conversationSummary`) | [conversation jobs](conversation-jobs.md#a-running-summary-of-the-older-turns) |
+| 1.38.0 | the own-content mark (`ownContent` in the input; a `tier` event of the word `own`) | [conversation jobs](conversation-jobs.md#the-own-content-mark) |
 
 ## Deploy order
 

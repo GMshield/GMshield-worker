@@ -908,6 +908,10 @@ def test_an_unrecorded_question_fails_the_test(stand_in: StandIn, indexed: Libra
         {"modelKnowledge": "true"},
         {"modelKnowledge": 1},
         {"modelKnowledge": None},
+        # Contract 1.38.0: ownContent, when present, is a boolean.
+        {"ownContent": "true"},
+        {"ownContent": 1},
+        {"ownContent": None},
         # Story 3.10: history, when present, is at most 6 earlier turns of exactly a question and an answer.
         {"history": None},
         {"history": {"question": "x", "answer": "y"}},
@@ -987,6 +991,14 @@ def test_model_knowledge_is_read_from_the_input_and_absent_is_off() -> None:
     assert search.question_input(raw).model_knowledge is False
     assert search.question_input({**raw, "modelKnowledge": False}).model_knowledge is False
     assert search.question_input({**raw, "modelKnowledge": True}).model_knowledge is True
+
+
+def test_own_content_is_read_from_the_input_and_absent_is_off() -> None:
+    # Internal contract 1.38.0: a backend that takes the own tier word says so; an older one sends nothing.
+    raw = question_input("Vorpal Sword", [tier("system", [SRD])])
+    assert search.question_input(raw).own_content is False
+    assert search.question_input({**raw, "ownContent": False}).own_content is False
+    assert search.question_input({**raw, "ownContent": True}).own_content is True
 
 
 def test_the_handed_over_ids_are_logged_never_the_question_a_text_or_the_key(
