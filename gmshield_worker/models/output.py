@@ -29,6 +29,9 @@ hands its events, in order, to `emit`:
   two prompt-filter codes come from Azure's 400 `content_filter` answer, `innererror.content_filter_result`; a filter
   block that flags neither is `model.refused`.
 
+A roll: the model wrote `[[roll:<formula>]]` where a dice result belongs. Markers built with a `roll` (an answer's and a
+draft's, `dice.rolled`) put its text there as display text; without one it is text like any other.
+
 The markers are parsed across chunks: a chunk that ends inside a possible marker holds that part back until the next
 chunk decides it. A provider's own citation feature may be used inside `models/` only; outside, a citation is always
 this event. Nothing inside a call is retried: a job retry is the only retry.
@@ -82,10 +85,16 @@ MODEL_TIER = "model"
 # Internal contract 1.38.0: the tier word of a part that holds the GM's own content, never a passage's tier and never
 # the model's knowledge.
 OWN_TIER = "own"
+# Internal contract 1.40.0: the word that says the text holds dice the worker rolled. Never the model's to write.
+ROLL_TIER = "roll"
 _TIER_MARKER = re.compile(r"tier:([a-z]{1,16})", re.ASCII | re.IGNORECASE)
-# What may still become a marker once more text arrives: the id (or the tier marker) so far, and perhaps the first
-# closing bracket.
-_PARTIAL_MARKER = re.compile(r"(?:[A-Za-z0-9-]{0,64}|tier:[a-z]{0,16})\]?", re.ASCII | re.IGNORECASE)
+# The formula of a roll to make (`dice.rolled`), on one line.
+_ROLL_MARKER = re.compile(r"roll:([^\[\]\n]{1,100})", re.IGNORECASE)
+# What may still become a marker once more text arrives: the id (or the tier or roll marker) so far, and perhaps the
+# first closing bracket.
+_PARTIAL_MARKER = re.compile(
+    r"(?:[A-Za-z0-9-]{0,64}|tier:[a-z]{0,16}|roll:[^\[\]\n]{0,100})\]?", re.ASCII | re.IGNORECASE
+)
 
 # The stop reasons of each provider's stream (Chat Completions `finish_reason`, Anthropic `stop_reason`).
 _TRUNCATED_STOPS = frozenset({"length", "max_tokens", "model_context_window_exceeded"})
@@ -162,13 +171,16 @@ def new_call_id() -> str:
 
 class CitationMarkers:
     """Removes `[[<passage id>]]` and `[[tier:<word>]]` markers from streamed text and turns the given ids into
-    citations and the given tiers into tier marks.
+    citations and the given tiers into tier marks. With a `roll`, a `[[roll:<formula>]]` becomes the text it gives for
+    that formula; `rolls` counts them.
 
     The display offset runs across every call of one answer, so a graph that calls the model again after a tool keeps
     counting where the last call stopped.
     """
 
-    def __init__(self, given: Iterable[str] = ()) -> None:
+    def __init__(self, given: Iterable[str] = (), *, roll: Callable[[str], str] | None = None) -> None:
+        self._roll = roll
+        self.rolls = 0
         self._given: dict[str, str] = {}
         self._records: set[str] = set()
         self._tiers: set[str] = set()
@@ -227,6 +239,12 @@ class CitationMarkers:
                 word = tier.group(1).lower()
                 if word in self._tiers:
                     events.append(TierMark(word, self._offset))
+                position = close + len(CLOSE)
+                continue
+            formula = _ROLL_MARKER.fullmatch(inside) if close >= 0 and self._roll is not None else None
+            if formula is not None and self._roll is not None:
+                plain.append(self._roll(formula.group(1)))
+                self.rolls += 1
                 position = close + len(CLOSE)
                 continue
             # Not a marker: the first bracket is text, and the scan goes on from the second.

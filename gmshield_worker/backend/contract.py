@@ -84,6 +84,10 @@ import re
 # 1.39.0: an answer and a draft read the whole sections of the passages they found (`POST …/passages/sections`). A
 # backend before 1.39.0 answers 404, and they go on with the passages alone, so the minimum stays at 1.20.0 (deploy
 # order: any).
+# 1.40.0: the input of `question.answer`, `content.draft` and `conversation.turn` carries `rolls` (true: the backend
+# takes a `tier` event of the word `roll`, which says that the text holds dice the worker rolled, and a turn with one is
+# not silent). The worker reads the key as optional and posts the word only for an input that carries it, so the minimum
+# stays at 1.20.0 (deploy order: any).
 MINIMUM_BACKEND_CONTRACT_VERSION = "1.20.0"
 # The first contract with `PUT /internal/v1/index-recipe`: the worker states its index recipe at every check only to a
 # backend at least this new, and works as before with an older one (the minimum above stays).

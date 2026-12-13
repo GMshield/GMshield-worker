@@ -66,7 +66,8 @@ input carries `ownContent: true`: for any other job the stand-in answers 400 `jo
 1.38.0 does, so a worker that posts the word to such a backend fails its test. `silent(job_id)` is the backend's rule
 for a turn that ended `done` and was not stopped (`TurnEvents.silent`): no citation stored, no `model` mark with the
 input's `modelKnowledge` on, and no `own` mark. The stand-in keeps every citation the worker posts (the backend drops
-one out of scope), so a test of the rule cites only what the job was handed.
+one out of scope), so a test of the rule cites only what the job was handed. Contract 1.40.0: the word `roll` (the text
+holds rolled dice) follows the same rule, for an input that carries `rolls: true`.
 
 Since contract 1.17.0 (Story 4.2) a done `ingestion` outcome may name next `records` steps over the passages of their
 pages (`input: "passages"`, only with the passages that report carries), and a records step's report must carry
@@ -217,13 +218,13 @@ class StandIn:
 
     def silent(self, job_id: str) -> bool:
         """The backend's rule (`TurnEvents.silent`) for this job's turn once it ended `done` and was not stopped: true
-        exactly when no citation was stored, no `model` mark with the input's `modelKnowledge` on, and (contract
-        1.38.0) no `own` mark."""
+        exactly when no citation was stored, no `model` mark with the input's `modelKnowledge` on, and no `own`
+        (contract 1.38.0) or `roll` (contract 1.40.0) mark."""
         events = [event for batch in self.batches.get(job_id, []) for event in batch["events"]]
         tiers = {event["tier"] for event in events if event["type"] == "tier"}
         referenced = any(event["type"] == "citation" for event in events)
         model_part = self.jobs[job_id].input.get("modelKnowledge") is True and "model" in tiers
-        return not referenced and not model_part and OWN_TIER_WORD not in tiers
+        return not referenced and not model_part and not tiers & {OWN_TIER_WORD, ROLL_TIER_WORD}
 
     def offer(
         self,
@@ -473,7 +474,11 @@ TIER_WORDS = ("campaign", "system", "other", "model")
 OWN_TIER_WORD = "own"
 
 
-def _events_valid(body: dict[str, Any], own_content: bool = False) -> bool:
+# Contract 1.40.0: the word of a text that holds rolled dice, taken only from a job whose input carries `rolls`.
+ROLL_TIER_WORD = "roll"
+
+
+def _events_valid(body: dict[str, Any], own_content: bool = False, rolls: bool = False) -> bool:
     events, usage = body.get("events"), body.get("usage") or []
     if type(body.get("batch")) is not int or body["batch"] < 1 or not isinstance(events, list) or len(events) > 500:
         return False
@@ -489,7 +494,11 @@ def _events_valid(body: dict[str, Any], own_content: bool = False) -> bool:
         ):
             return False
         if event["type"] == "tier" and not (
-            (event.get("tier") in TIER_WORDS or (own_content and event.get("tier") == OWN_TIER_WORD))
+            (
+                event.get("tier") in TIER_WORDS
+                or (own_content and event.get("tier") == OWN_TIER_WORD)
+                or (rolls and event.get("tier") == ROLL_TIER_WORD)
+            )
             and type(event.get("offset")) is int
             and event["offset"] >= 0
             and set(event) == {"type", "tier", "offset"}
@@ -511,7 +520,7 @@ def _events(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
             state.events_failures -= 1
         return problem(state.events_status, "server.unavailable" if state.events_status >= 500 else "job.refused")
     request = json.loads(body)
-    if not _events_valid(request, job.input.get("ownContent") is True):
+    if not _events_valid(request, job.input.get("ownContent") is True, job.input.get("rolls") is True):
         return problem(400, "job.events_invalid")
     stored = state.batches.setdefault(job.job_id, [])
     if state.stop_after is not None and len(stored) >= state.stop_after:

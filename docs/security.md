@@ -64,7 +64,8 @@ links, an autolink and a `javascript:` link; never a `fake:` directive). Handed 
 - the worker calls only the passages, events and outcome routes;
 - no planted line or question reaches the logs.
 
-The tools each lane hands `AnswerWithTools` are captured: none for the answer, only the read-only `read_passages` for
+The tools each lane hands `AnswerWithTools` are captured: none for the answer (its [dice](conversation-jobs.md#dice)
+are a marker the worker replaces, which reads and changes nothing), only the read-only `read_passages` for
 the test-mode probe; no other module names that node, and none but `agents/graphs.py` and the fake model's own
 `bind_tools` gives a model tools (`bind_tools`, `bind(tools=…)`, `ToolNode`, `create_react_agent`).
 

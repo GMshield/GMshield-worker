@@ -22,7 +22,7 @@ from langchain_core.messages import BaseMessage, HumanMessage
 from qdrant_client import QdrantClient
 
 from gmshield_worker.backend.client import ClaimedJob, JobsApi, ReadPassage, ReadSection, SectionsAnswer
-from gmshield_worker.lanes import answer, draft
+from gmshield_worker.lanes import answer, draft, plan
 from gmshield_worker.log import TraceLog, new_trace_id
 from gmshield_worker.retrieval import embedding, keywords, search, sections, store
 from gmshield_worker.settings import PROVIDERS
@@ -112,6 +112,20 @@ def test_the_budget_goes_to_each_tiers_best_passage_first_and_a_section_is_added
     nothing = sections.expand(found, by_id, budget=0)
     assert ids_of(nothing.passages) == ids_of(found)
     assert (nothing.added, nothing.left_out) == (0, 5)
+
+
+def test_the_sections_of_what_a_search_is_about_are_paid_for_before_a_better_ranked_ones() -> None:
+    found = [piece("history", tier_name="campaign"), piece("rest"), piece("actions")]
+    by_id = {
+        "history": [found[0], piece("history-rest", "h" * 500, "campaign")],
+        "rest": [found[1], piece("rest-rest", "r" * 500)],
+        "actions": [piece("stats", "s" * 500), found[2]],
+    }
+
+    assert ids_of(sections.expand(found, by_id, budget=600).passages) == ["history", "history-rest", "rest", "actions"]
+    expanded = sections.expand(found, by_id, budget=600, first=["actions"])
+    assert ids_of(expanded.passages) == ["history", "rest", "stats", "actions"]
+    assert (expanded.added, expanded.left_out) == (1, 2)
 
 
 def test_the_twin_of_a_section_is_neither_added_nor_paid_for_but_another_monsters_like_text_is() -> None:
@@ -465,3 +479,91 @@ def test_a_planned_search_hands_over_the_whole_entry_once_within_its_budget_and_
     assert len(handed) == len(set(handed))
     texts = [item.text for item in sources.passages]
     assert len(texts) == len(set(texts))
+
+
+# ---- the further passes
+
+
+def test_a_pass_that_looks_deeper_takes_its_first_passages_then_those_that_fit_up_to_its_most() -> None:
+    texts = {"a": "one", "b": "two", "twin": "TWO", "c": "three", "d": "dragon", "e": "dragon too", "f": "dragons"}
+    by_tier = {"campaign": ["c", "d"], "system": ["a", "b", "twin", "held", "c2", "d2", "e", "f"]}
+    read = [piece(name, text) for name, text in texts.items()] + [piece("c2", "four"), piece("d2", "dragon three")]
+    held = [search.Handed("held", "system", 1, "dragon of before", [])]
+    ranked = [search.TierRanking(name, [(one, 1.0) for one in ids]) for name, ids in by_tier.items()]
+
+    def kept(sure: int, most: int) -> list[str]:
+        deeper = search.Deeper(lambda item: "dragon" in item.text, sure=sure, most=most)
+        return ids_of(search._deeper(ranked, read, held, deeper))
+
+    assert kept(0, 8) == ["d", "held", "d2", "e", "f"]
+    # One handed over before fills its place, a repeated text fills none, and each tier has its own count.
+    assert kept(0, 2) == ["d", "held", "d2"]
+    assert kept(3, 4) == ["c", "d", "a", "b", "held", "d2"]
+    assert kept(2, 2) == ["c", "d", "a", "b"]
+    assert kept(0, 0) == []
+
+
+@pytest.mark.parametrize("kind", [draft.KIND, answer.KIND])
+def test_a_name_is_searched_alone_and_only_a_passage_that_holds_it_joins_with_its_whole_entry(
+    stand_in: StandIn, monsters: QdrantClient, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    job = claimed(stand_in, kind, "Lore")
+
+    @contextmanager
+    def opened() -> Iterator[store.PassageStore]:
+        yield store.PassageStore(monsters)
+
+    embedder = embedding.Embedder("http://stand-in-ollama:11434", transport=httpx.MockTransport(ollama))
+    kind_of = draft.DraftJob if kind == draft.KIND else answer.AnswerJob
+
+    def handed(*names: str) -> list[str]:
+        planned = plan.SearchPlan(names)
+        handler = kind_of(JobsApi(stand_in.url, CREDENTIAL), embedder, opened, FAKE, plan=planned)
+        sources = handler.sources(job, search.question_input(job.input), TraceLog("test", job.trace_id))
+        return [item.passage_id for item in sources.passages]
+
+    stand_in.sections = []
+    before = handed()
+    assert len(before) == len(set(before))
+    # No passage holds this name: the ones nearest to it are not handed over in its place.
+    assert handed("Beholder") == before
+    stand_in.sections = [[STATS, SKILLS, TRAITS, ACTIONS]]
+    capsys.readouterr()
+    after = handed("Perception")
+    # A draft's first passes hand over the piece that holds the name: its search still brings the rest of the entry.
+    assert {STATS, SKILLS, TRAITS, ACTIONS} <= set(after)
+    assert len(after) == len(set(after))
+    assert "Perception" not in capsys.readouterr().out
+
+
+def test_an_answer_starts_no_name_search_past_its_time_and_one_that_fails_leaves_the_answer(
+    stand_in: StandIn, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tried: list[str] = []
+
+    def failing(_job: ClaimedJob, _checked: Any, query: str, _found: Any, **_options: Any) -> search.Sources:
+        tried.append(query)
+        raise search.SearchFailed(search.STORE_UNAVAILABLE, retry=True)
+
+    first = search.Sources([search.Handed(STATS, "system", 1, STAT_TEXT, TROLL[STATS][1])])
+    monkeypatch.setattr(search, "find_sources", lambda *_a, **_k: first)
+    monkeypatch.setattr(search, "find_guidance", failing)
+    job = claimed(stand_in, answer.KIND)
+    embedder = embedding.Embedder("http://stand-in-ollama:11434", transport=httpx.MockTransport(ollama))
+    planned = plan.SearchPlan(("Ogre", "Ettin"))
+    handler = answer.AnswerJob(JobsApi(stand_in.url, CREDENTIAL), embedder, _no_store, FAKE, plan=planned)
+    checked = search.question_input(job.input)
+
+    assert handler.sources(job, checked, TraceLog("test", job.trace_id)) == first
+    assert tried == ["Ogre"]
+    (line,) = lines_of(capsys, answer.NAMES_UNAVAILABLE)
+    assert (line["code"], line["retry"]) == (search.STORE_UNAVAILABLE, True)
+
+    tried.clear()
+    monkeypatch.setattr(answer, "NAMES_SECONDS", -1.0)
+    assert handler.sources(job, checked, TraceLog("test", job.trace_id)) == first
+    assert tried == []
+
+
+def _no_store() -> Any:
+    raise AssertionError("no search is expected here")

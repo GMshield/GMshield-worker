@@ -21,7 +21,8 @@ The kind is registered in every mode (`lanes/answer.py`), on the interactive lan
   passages, write `[[<passage id>]]` after each statement, answer in the question's language, and say so in one
   sentence when the passages do not answer. A game element's name stays as its source prints it, with the translation
   in parentheses at the first mention, and a name the GM gave is never translated (`TERMS_RULE`, which a draft's
-  prompt holds too). The one `HumanMessage` holds the passages as data blocks
+  prompt holds too). It never makes a dice result up (`DICE_RULE`, a draft's too): it writes the formula in a marker
+  and the worker [rolls it](#dice). The one `HumanMessage` holds the passages as data blocks
   (`<passage id="…" tier="campaign" section="Magias > Fire Bolt">text</passage>`, XML-escaped, in the backend's
   tier order) inside Azure's document delimiter
   (`""" <documents>` … `</documents> """`, sent to every provider; none when no passage was found), then
@@ -460,16 +461,17 @@ the request, else "Rascunho simulado" with the first key (null without keys). Th
 This changes no contract, pipeline version or index recipe. `DRAFT_PROMPT` ends
 with the fit rules (instructions only, no scale and no digit): for a loot or encounter request only, loot only of
 items the sources tie to a creature of that strength, an encounter's difficulty in the system's own label by its own
-rule for the `<party>`, a plain warning right after the heading when the encounter is beyond the hardest difficulty
+rule for the `<party>` (when the sources give each difficulty as an amount, the lowest one whose amount the sum does not
+pass; loot may also follow the party's level, when the sources tie items to it), a plain warning right after the heading when the encounter is beyond the hardest difficulty
 the sources give that party, one sentence and no label when no guidance was found, and a last "Base do ajuste" /
 "Basis of the fit" section (the creature, the party's size and level or "não definido", the guidance's `[[id]]`).
 `DraftJob.sources` runs two more `rank_tiers` passes after the draft's own search (`search.find_guidance` with each of
-the fixed bilingual `draft.GUIDANCE_QUERIES`, an encounter's difficulty and a creature's treasure, at most
+the fixed bilingual `draft.GUIDANCE_QUERIES`, an encounter's difficulty and the magic items a level or a creature suits, at most
 `GUIDANCE_LIMIT` passages per tier each, passages only, no term resolution, the
 same scope and grant) and merges the passages not handed already, each tier's after that tier's
 (`retrieval.guidance_done`: counts and added ids). A failed guidance pass is logged (`draft.guidance_unavailable`) and
 the draft goes on with the sources found before it. One query for both found the treasure rules and missed the table of
-an encounter's budget, so each has its own pass. An answer searches as before. The fake model fits a loot or encounter draft
+an encounter's budget, so each has its own pass. An answer runs neither. The fake model fits a loot or encounter draft
 when its system message holds `FIT_MARKER`, citing the passages that hold `fake:guidance`. The guidance queries'
 vectors are recorded in `tests/fixtures/retrieval/vectors.json`.
 
@@ -479,7 +481,7 @@ The kind (`lanes/turn.py`) comes from a backend at internal contract 1.34.0, wit
 GM does not choose between asking and creating: a job of kind `conversation.turn` has a draft's input and `area`,
 the part of the application the GM is in (`questions`, `rules`, `stories`, `character-creation`, `monsters`,
 `encounters`; an area this worker does not know reads as none). One
-`structured_call` of the claim's model decides what the request is (`INTENT_MAX_TOKENS` 600,
+`structured_call` of the claim's model decides what the request is (`INTENT_MAX_TOKENS` 900,
 `INTENT_TIMEOUT_SECONDS` 10; schema `turn_intent`: `kind`, `question` or `draft`, and the
 [search plan](#the-search-plan), `names` and `searches`; system message `INTENT_PROMPT`,
 instructions only; the area's description, the GM's requests before the last turn (questions only, each cut to 400
@@ -522,17 +524,29 @@ A request in Portuguese did not find a name an English book prints ("besta pesad
 for a whole character sheet or encounter found some of its parts only (QA of 2026-12-13). The decision's answer
 therefore also holds a plan of what to search for (`lanes/plan.py`), with no further call and no contract change:
 
-- `names`: the names of the game elements the request is about, as a book in the other language prints them. Those the
+- `names`: the names of the game elements the request is about, as a book in the other language prints them
+  (for a request in English, as an English book does too). Those the
   text does not hold yet are added in brackets to what is searched, the question or its standalone query
   (`with_names`), for a question and for a draft. A text the embedder then refuses as too long is searched as written.
 - `searches`: for a draft only, one short query for each part of the content a book describes in a place of its own (a
-  class at a level, a species, a background, each creature of an encounter). Each is one more `search.find_guidance`
-  pass after the guidance ones, none started past 6 s (`draft.PLANNED_SECONDS`), its passages with their whole sections
-  ([whole sections](retrieval.md#different-passages-and-whole-sections), at most 8,000 code points added per query).
+  class's basic traits, its features by level, a species, a background, each creature of an encounter). Each is one more
+  `search.find_guidance` pass after the guidance ones, none started past 6 s (`draft.PLANNED_SECONDS`), its passages
+  with their whole sections ([whole sections](retrieval.md#different-passages-and-whole-sections), at most 8,000 code
+  points added per query). Of each tier it takes the first 4 passages, then, further down the ranking, those in a
+  section titled with one of the plan's names, up to 12 (`PLANNED_PASSAGES`): a class's features are a passage each. The whole sections of those so titled come first
+  within the budget, so an unrelated book does not take their room. A
+  request that changes a draft has the parts of that draft searched again, so that they can be cited again.
+
+A name is also searched alone (`plan.name_passes`, `answer.name_pass`): in a long question the entry of the thing it
+names ranked below passages that share its other words, or found no room left for its whole section. The first 3 names
+(for a draft, those no planned query holds) have one pass each, its query the name and nothing else. It takes only
+passages that hold the name in their text or their section path, at most 2 per tier (`NAME_PASSAGES`), so a library
+that does not hold the thing adds nothing. An answer starts none past 1.5 s (`NAMES_SECONDS`), a draft none past its
+own limit. One that fails is logged (`answer.names_unavailable`, `draft.guidance_unavailable`) and the answer goes on.
 
 The plan only steers the search. Nothing of it is written in a prompt, shown to the GM or logged (`turn.decided` has the
 counts `names` and `searches`), so an answer still rests on the passages alone, and the names come from the model
-without opening the closed scope. It is checked and trusted in nothing: at most 6 names of 80 code points and 4 queries
+without opening the closed scope. It is checked and trusted in nothing: at most 6 names of 80 code points and 6 queries
 of 200; an entry that is no text, blank, too long or repeated is left out; a decision that fell back has none. A job of
 kind `question.answer` or `content.draft` has no plan. The fake model answers an empty one, or the parts of a request's
 `fake:names a | b` and `fake:searches a | b` lines.
@@ -550,9 +564,31 @@ own content and the sources.
 
 The prompt holds what a search found, not the library, so neither an answer nor a draft may say that the sources do not
 have something: `SYSTEM_PROMPT` and `DRAFT_PROMPT` ask for "Não encontrei isso nas fontes" / "Não encontrei nas fontes:
-...", once, instead of a field "not informed". The backend's silence does not read that text: it comes from the
+...". A draft writes that line once, right after its heading, only for what the request asks for and no source holds:
+never for a field it leaves out, for what the GM made up, or for a part an earlier draft of the conversation had. The backend's silence does not read that text: it comes from the
 references and the tier marks, and the app then shows its own sentence (frontend `conversation.silent`), which says the
 same.
+
+### Dice
+
+A model asked to roll wrote results of its own (QA of 2026-12-13). The worker now rolls, and the model never holds a
+result:
+
+- **The marker.** `DICE_RULE` asks for `[[roll:<formula>]]` where a result belongs, only when the request asks for a
+  roll. `CitationMarkers(roll=dice.rolled)` replaces it while the text streams: `[[roll:2d6+3]]` becomes
+  `2d6+3 (4, 5) = 12`, display text like any other, with no further model call and no tool. A text that is no formula is
+  shown as it was written, with nothing rolled.
+- **The rules** (`dice.py`) are the dice roller's: the frontend's `src/dice.ts` defines them, the backend's
+  `DiceFormula` copies them, and the same formulas test the three. Each die comes from `secrets.randbelow`.
+- **What it does not do.** The model writes before it knows a result, so it cannot say whether an attack hit or which
+  row of a table came up: it gives the number to reach, or the rows with their ranges.
+- **Not silent.** A roll has no source to cite, and an answer with no reference is hidden. When an attempt rolled and its
+  input carries `rolls` (internal contract 1.40.0), the worker posts one `tier` event of the word `roll` at offset 0.
+  Without that key (an older backend) nothing is posted, and an answer that only rolls is hidden as before. The word is
+  never the model's: a `[[tier:roll]]` it writes is removed.
+- A marker in a passage or in the GM's message is text: only what the model writes is read. `answer.ended` logs `rolls`,
+  the number made, never a formula or a result.
+- Tests: `tests/test_dice.py`.
 
 ## The party's size and level
 
