@@ -10,6 +10,7 @@ from gmshield_worker.settings import (
     AZURE_OPENAI_API_KEY,
     AZURE_OPENAI_BASE_URL,
     BACKEND_URL,
+    CONVERSATION_SUMMARY,
     DEFAULT_WORK_DIR,
     FILE_SECRETS,
     INTERACTIVE_CAPACITY,
@@ -220,6 +221,21 @@ def test_invalid_values_are_refused_by_name_never_by_value(name: str, value: str
     assert refused.value.reason == "setting.invalid"
     assert refused.value.settings == [name]
     assert value not in str(refused.value)
+
+
+def test_the_conversation_summary_is_on_unless_set_to_false_and_any_other_value_is_refused() -> None:
+    assert check_settings(COMPLETE).conversation_summary
+    assert check_settings({**COMPLETE, CONVERSATION_SUMMARY: "true"}).conversation_summary
+    assert not check_settings({**COMPLETE, CONVERSATION_SUMMARY: "false"}).conversation_summary
+    assert not check_settings({MODE: "test", CONVERSATION_SUMMARY: "false"}).conversation_summary
+    # The two switches are independent.
+    assert check_settings({**COMPLETE, CONVERSATION_SUMMARY: "false"}).search_query_rewrite
+    assert check_settings({**COMPLETE, SEARCH_QUERY_REWRITE: "false"}).conversation_summary
+    for value in ("no", "0", "off", "False"):
+        with pytest.raises(SettingsRefused) as refused:
+            check_settings({**COMPLETE, CONVERSATION_SUMMARY: value})
+        assert refused.value.reason == "setting.invalid"
+        assert refused.value.settings == [CONVERSATION_SUMMARY]
 
 
 def test_the_search_query_rewrite_is_on_unless_set_to_false_and_any_other_value_is_refused() -> None:

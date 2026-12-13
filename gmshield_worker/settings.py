@@ -22,6 +22,10 @@
 - `GMSHIELD_SEARCH_QUERY_REWRITE` is optional, in both modes: `true` (default) or `false`. On, a question with
   earlier turns is searched with its standalone query, one small model call before the search (`lanes.standalone`);
   off, every question is searched as written. Any other value is `setting.invalid`.
+- `GMSHIELD_CONVERSATION_SUMMARY` is optional, in both modes: `true` (default) or `false`. On, a turn whose claim
+  carries turns that left the history window folds them into the conversation's running summary, one small model call
+  after the answer was written (`lanes.summary`); off, no summary is written, and one the claim carries is still read.
+  Any other value is `setting.invalid`.
 - `GMSHIELD_HEALTH_FILE` (read in `health.py`) is for tests that run the worker outside the image.
 - Story 2.1, the index: `GMSHIELD_OLLAMA_URL` (embeddinggemma through Ollama, http or https without
   credentials), `GMSHIELD_QDRANT_URL` and the secret `GMSHIELD_QDRANT_API_KEY` are required outside
@@ -79,6 +83,7 @@ REDIS_PASSWORD = "GMSHIELD_REDIS_PASSWORD"  # noqa: S105 - the setting's name, n
 REDIS_TLS = "GMSHIELD_REDIS_TLS"
 INTERACTIVE_CAPACITY = "GMSHIELD_INTERACTIVE_CAPACITY"
 SEARCH_QUERY_REWRITE = "GMSHIELD_SEARCH_QUERY_REWRITE"
+CONVERSATION_SUMMARY = "GMSHIELD_CONVERSATION_SUMMARY"
 OLLAMA_URL = "GMSHIELD_OLLAMA_URL"
 QDRANT_URL = "GMSHIELD_QDRANT_URL"
 QDRANT_API_KEY = "GMSHIELD_QDRANT_API_KEY"
@@ -221,6 +226,8 @@ class Settings:
     models: ModelKeys = field(default_factory=ModelKeys)
     # Whether a question with earlier turns is searched with its standalone query (`lanes.standalone`).
     search_query_rewrite: bool = True
+    # Whether a turn folds the turns that left the history window into the conversation's summary (`lanes.summary`).
+    conversation_summary: bool = True
     # Never printed: excluded from repr.
     worker_credential: str = field(default=TEST_MODE_WORKER_CREDENTIAL, repr=False)
 
@@ -496,6 +503,10 @@ def check_settings(environment: Mapping[str, str], *, ca_file: str | None = None
     if rewrite not in ("", "true", "false"):
         raise SettingsRefused("setting.invalid", [SEARCH_QUERY_REWRITE])
 
+    folding = (environment.get(CONVERSATION_SUMMARY) or "").strip()
+    if folding not in ("", "true", "false"):
+        raise SettingsRefused("setting.invalid", [CONVERSATION_SUMMARY])
+
     return Settings(
         test_mode=test_mode,
         backend_url=backend_url.rstrip("/"),
@@ -506,5 +517,6 @@ def check_settings(environment: Mapping[str, str], *, ca_file: str | None = None
         interactive_capacity=capacity,
         models=_model_keys(environment, test_mode),
         search_query_rewrite=rewrite != "false",
+        conversation_summary=folding != "false",
         worker_credential=credential,
     )

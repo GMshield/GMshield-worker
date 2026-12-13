@@ -109,7 +109,18 @@ for this call only (the answer that follows is written as usual), which proves t
 
 Story 3.10: the earlier turns of a conversation (`<earlier-turn>` elements, as `lanes.answer.user_turn` writes them) are
 left out before anything is read from a user turn, so a directive or an id in an earlier question or answer neither
-changes the answer nor is cited: directives and cited ids come from the question and the passages only.
+changes the answer nor is cited: directives and cited ids come from the question and the passages only. Internal
+contract 1.37.0: the conversation's summary (a `<conversation-summary>` element, as `lanes.summary.summary_block` writes
+it) is left out the same way.
+
+The conversation's summary (internal contract 1.37.0): when its schema (`SUMMARY_TOOL`, as `lanes.summary.SUMMARY_TITLE`
+names it) is bound as structured output, the answer is one call of it (`fake_summary`): `{summary}` with a fixed
+sentence that counts the turns of the user turn (its `<earlier-turn>` elements), followed by `SUMMARY_MERGED` when the
+user turn holds a summary so far. Nothing of a turn's text is copied, so no recorded flow depends on one. The call has
+no question, so its directives are read from the turns themselves: a turn that holds `fake:summary-refusal`
+(`SUMMARY_REFUSAL`) gets the provider's refusal stop, `fake:summary-truncated` (`SUMMARY_TRUNCATED`) its length stop,
+`fake:summary-outage` (`SUMMARY_OUTAGE`) an outage, and `fake:summary-long` (`SUMMARY_LONG`) a summary one code point
+past the backend's limit. No other directive of a turn is read (`fake:refusal` in an old question changes nothing).
 """
 
 from __future__ import annotations
@@ -244,6 +255,18 @@ QUERY_TOOL = "search_query"
 SEARCH = "fake:search"
 SEARCH_REFUSAL = "fake:search-refusal"
 _SEARCH_LINE = re.compile(r"fake:search[ \t]+([^\s<][^\n<]{0,499})")
+# Internal contract 1.37.0: the conversation summary's structured output (`lanes.summary`), its fixed texts, the
+# directives a turn to fold may hold, and the summary element a prompt holds.
+SUMMARY_TOOL = "conversation_summary"
+SUMMARY_SENTENCE = "Resumo simulado de {turns} turno(s) anteriores da conversa."
+SUMMARY_MERGED = " Inclui o resumo anterior."
+SUMMARY_REFUSAL = "fake:summary-refusal"
+SUMMARY_TRUNCATED = "fake:summary-truncated"
+SUMMARY_OUTAGE = "fake:summary-outage"
+SUMMARY_LONG = "fake:summary-long"
+SUMMARY_LIMIT = 2400
+_SUMMARY_OPEN = "<conversation-summary>"
+_SUMMARY_CLOSE = "</conversation-summary>"
 # Story 3.10: an earlier turn of the conversation, as `lanes.answer.user_turn` writes it (its text escaped inside).
 _EARLIER_OPEN = "<earlier-turn>"
 _EARLIER_CLOSE = "</earlier-turn>"
@@ -253,18 +276,36 @@ def _text(message: BaseMessage) -> str:
     return message.content if isinstance(message.content, str) else str(message.text)
 
 
-def _without_history(text: str) -> str:
-    """The text without its earlier turns (Story 3.10): each `<earlier-turn>` element is cut out whole."""
+def _without(text: str, opening: str, closing: str) -> str:
+    """The text without its elements between `opening` and `closing`: each is cut out whole."""
     kept: list[str] = []
     start = 0
-    while (opened := text.find(_EARLIER_OPEN, start)) != -1:
-        closed = text.find(_EARLIER_CLOSE, opened)
+    while (opened := text.find(opening, start)) != -1:
+        closed = text.find(closing, opened)
         if closed == -1:
             break
         kept.append(text[start:opened])
-        start = closed + len(_EARLIER_CLOSE)
+        start = closed + len(closing)
     kept.append(text[start:])
     return "".join(kept)
+
+
+def _without_history(text: str) -> str:
+    """The text without its earlier turns (Story 3.10) and without the conversation's summary (contract 1.37.0): each
+    `<earlier-turn>` and `<conversation-summary>` element is cut out whole."""
+    return _without(_without(text, _EARLIER_OPEN, _EARLIER_CLOSE), _SUMMARY_OPEN, _SUMMARY_CLOSE)
+
+
+def fake_summary(text: str) -> dict[str, str]:
+    """The fake's conversation summary (internal contract 1.37.0), as the module says, from the whole user turn
+    `text`: `SUMMARY_SENTENCE` with the count of its `<earlier-turn>` elements, then `SUMMARY_MERGED` when it holds a
+    summary so far; one code point past `SUMMARY_LIMIT` when a turn holds `SUMMARY_LONG`."""
+    summary = SUMMARY_SENTENCE.format(turns=text.count(_EARLIER_OPEN))
+    if _SUMMARY_OPEN in text:
+        summary += SUMMARY_MERGED
+    if SUMMARY_LONG in text:
+        summary = summary.ljust(SUMMARY_LIMIT + 1, ".")
+    return {"summary": summary}
 
 
 def _digest(messages: Sequence[BaseMessage]) -> str:
@@ -573,8 +614,14 @@ class FakeChatModel(BaseChatModel):
         response_id = f"msg_fake{digest}" if anthropic else f"chatcmpl-fake{digest}"
         words = sum(len(_text(message).split()) for message in messages)
 
-        if RECORDS_TOOL in tools:
-            yield from self._records(asked, response_id, words, anthropic=anthropic, digest=digest)
+        if RECORDS_TOOL in tools or SUMMARY_TOOL in tools:
+            # The fold call has no question: its turns are the data, and its own directives are read from them.
+            whole = " ".join(_text(message) for message in messages if isinstance(message, HumanMessage))
+            yield from (
+                self._records(asked, response_id, words, anthropic=anthropic, digest=digest)
+                if RECORDS_TOOL in tools
+                else self._summary(whole, response_id, words, anthropic=anthropic, digest=digest)
+            )
             return
 
         # The one-call structured answers (Stories 5.3, 7.5, 7.6, a turn's decision, a proposal's advice and the
@@ -637,6 +684,19 @@ class FakeChatModel(BaseChatModel):
         proposals), or a refusal's or a truncation's stop with no call."""
         found = {"records": fake_records(asked), "proposals": fake_proposals(asked)}
         yield from self._structured(RECORDS_TOOL, found, asked, response_id, words, anthropic=anthropic, digest=digest)
+
+    def _summary(
+        self, whole: str, response_id: str, words: int, *, anthropic: bool, digest: str
+    ) -> Iterator[ChatGenerationChunk]:
+        """The structured answer of a conversation summary (contract 1.37.0): one call of `SUMMARY_TOOL`, or what a
+        turn's `fake:summary-…` directive asks for (an outage, a refusal's or a truncation's stop)."""
+        if SUMMARY_OUTAGE in whole:
+            raise ModelConnectionError("fake outage")
+        stops = "".join(
+            stop for mark, stop in ((SUMMARY_REFUSAL, REFUSAL), (SUMMARY_TRUNCATED, TRUNCATED)) if mark in whole
+        )
+        found = fake_summary(whole)
+        yield from self._structured(SUMMARY_TOOL, found, stops, response_id, words, anthropic=anthropic, digest=digest)
 
     def _structured(
         self,

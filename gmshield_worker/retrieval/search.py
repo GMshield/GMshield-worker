@@ -10,7 +10,9 @@ at most `MAX_HISTORY_ANSWER` code points): checked here and handed to the model 
 search below never reads it. What it reads is `QuestionInput.question`: for a question with earlier turns, an answer
 and a draft put the question's standalone query there for the search alone (`lanes.standalone`: a model's rewrite of
 a follow-up, which may hold the names the earlier turns use; the term resolution of step 7 is still the backend's,
-over the turn's own question).
+over the turn's own question). From internal contract 1.37.0 it also carries the conversation's running summary
+(`summary`, `unsummarized`, `summaryThrough`): checked here, handed to the model as data only and folded by
+`lanes.summary`; the search never reads them either.
 
 1. When no tier has a source, nothing is asked of Ollama, Qdrant or the backend: the list is empty.
 2. The question is embedded with the indexing model under embeddinggemma's query prompt (`Embedder.embed_query`), and
@@ -178,6 +180,12 @@ MAX_RULE_CONTENT = 24_000
 # backend's `Conversations.HISTORY_TURNS` and `HISTORY_ANSWER`).
 MAX_HISTORY = 6
 MAX_HISTORY_ANSWER = 4000
+# Internal contract 1.37.0: the conversation's running summary, as a question input carries it. The longest summary
+# in code points, the most turns older than `history` that it does not cover yet, and the longest `summaryThrough`
+# token in characters (the backend's `Conversations` limits).
+MAX_SUMMARY = 2400
+MAX_UNSUMMARIZED = 12
+MAX_SUMMARY_THROUGH = 64
 # Story 4.4 part B: the most record type keys a question or a search input carries (a system's core and approved types).
 MAX_RECORD_TYPES = 1000
 # Story 5.3 part B: the longest record type name a draft's input names (the backend's record type name limit).
@@ -281,7 +289,11 @@ class QuestionInput:
     that may answer records is limited; absent, None (nothing is limited). `party` (Story 7.1, contract 1.28.0) is the
     turn's frozen party size and level; absent, None. `rule` (Story 7.5 part A, contract 1.29.0) is a rule check's rule;
     None for any other input. `content` (Story 7.6 part A, contract 1.30.0) is a balance check's content, in the same
-    shape; None for any other input. Retrieval reads `question` alone."""
+    shape; None for any other input. `summary`, `unsummarized` and `summary_through` (contract 1.37.0) are the
+    conversation's running summary of the turns older than `history` (None for none), the turns older than `history`
+    that it does not cover yet, oldest first, and the token a new summary is reported with (None when there is nothing
+    to fold); all three absent from an older backend's input, they are None, none and None. A turn is in at most one
+    of `history`, `unsummarized` and the summary. Retrieval reads `question` alone."""
 
     owner: str
     tiers: tuple[TierScope, ...]
@@ -295,6 +307,9 @@ class QuestionInput:
     party: Party | None = None
     rule: Rule | None = field(default=None, repr=False)
     content: Rule | None = field(default=None, repr=False)
+    summary: str | None = field(default=None, repr=False)
+    unsummarized: tuple[EarlierTurn, ...] = field(default=(), repr=False)
+    summary_through: str | None = field(default=None, repr=False)
 
     def named_types(self) -> list[tuple[str, str]]:
         """Story 5.3 part B: each of `record_types` (none when absent) with its name from `recordTypeNames`, the key
@@ -429,10 +444,11 @@ def _tier_owner(item: dict[str, Any]) -> tuple[str | None, bytes | None]:
     return _uuid(item.get("owner")), key
 
 
-def _history(value: object) -> tuple[EarlierTurn, ...]:
-    """The earlier turns (Story 3.10): a list of at most `MAX_HISTORY` objects of exactly `question` (1 to
-    `MAX_QUESTION` code points) and `answer` (0 to `MAX_HISTORY_ANSWER`), both strings."""
-    if not isinstance(value, list) or len(value) > MAX_HISTORY:
+def _history(value: object, most: int = MAX_HISTORY) -> tuple[EarlierTurn, ...]:
+    """The earlier turns (Story 3.10): a list of at most `most` (`MAX_HISTORY`) objects of exactly `question` (1 to
+    `MAX_QUESTION` code points) and `answer` (0 to `MAX_HISTORY_ANSWER`), both strings. Contract 1.37.0: the
+    `unsummarized` turns have the same shape, at most `MAX_UNSUMMARIZED` of them."""
+    if not isinstance(value, list) or len(value) > most:
         raise InputInvalid
     found: list[EarlierTurn] = []
     for item in value:
@@ -447,6 +463,26 @@ def _history(value: object) -> tuple[EarlierTurn, ...]:
     return tuple(found)
 
 
+def _summary(value: object) -> str | None:
+    """The stored summary (contract 1.37.0): null, or a string of at most `MAX_SUMMARY` code points; a blank one reads
+    as none."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > MAX_SUMMARY:
+        raise InputInvalid
+    return value if value.strip() else None
+
+
+def _summary_through(value: object) -> str | None:
+    """The token a new summary is reported with (contract 1.37.0): null, or a string of 1 to `MAX_SUMMARY_THROUGH`
+    characters. It is opaque: never parsed, and reported as it came."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not 1 <= len(value) <= MAX_SUMMARY_THROUGH:
+        raise InputInvalid
+    return value
+
+
 def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionInput:
     """The question input, checked; `InputInvalid` otherwise. With `field="query"` (Story 3.9) it is the backend's
     search input instead: the same shape, its text (1 to `MAX_QUERY` code points) under `query`, kept as `question`;
@@ -459,7 +495,10 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
     `recordType` and no `party`. With `field="content"` (Story 7.6 part A) it is a balance check's input: the same
     shape as a rule check's with `content: {name, content}` (the same limits) in place of `rule`, kept as `content`, and
     `recordType`, required: the checked content's type key, the only type whose records it reads. It carries no
-    `history` and no `party`."""
+    `history` and no `party`. Contract 1.37.0: only a question input may carry `summary`, `unsummarized` and
+    `summaryThrough`, each checked as `history` is (a value that is not the backend's refuses the input); each is
+    optional, since an older backend sends none. A token without turns, or turns without a token, is not refused: the
+    turns are still context, and nothing is folded (`lanes.summary`)."""
     if field not in ("question", "query", "rule", "content"):
         raise ValueError(field)
     rule = _rule(raw.get(field)) if field in ("rule", "content") else None
@@ -487,6 +526,8 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
         raise InputInvalid
     if field != "question" and "party" in raw:
         raise InputInvalid
+    if field != "question" and any(key in raw for key in ("summary", "unsummarized", "summaryThrough")):
+        raise InputInvalid
     record_type = raw.get("recordType")
     if record_type is not None and not is_record_type(record_type):
         raise InputInvalid
@@ -503,6 +544,9 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
         party=_party(raw["party"]) if "party" in raw else None,
         rule=rule if field == "rule" else None,
         content=rule if field == "content" else None,
+        summary=_summary(raw.get("summary")),
+        unsummarized=_history(raw["unsummarized"], MAX_UNSUMMARIZED) if "unsummarized" in raw else (),
+        summary_through=_summary_through(raw.get("summaryThrough")),
     )
 
 
