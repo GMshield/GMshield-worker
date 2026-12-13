@@ -128,7 +128,8 @@ written). Everything below reads that text as the question; the prompt keeps the
   prompt `task: search result | query: {question}`; its keyword vector is `query_vector(question, tokenKey)`, the
   same token numbers each valued 1. The query side is not part of the index recipe.
 - Per tier with sources, one `query_points` call: a dense and a sparse prefetch (40 each) fused by Qdrant's RRF
-  (`FusionQuery(Fusion.RRF)`), 8 points, the filter `owner == the job's owner AND source IN the tier's sources AND
+  (`FusionQuery(Fusion.RRF)`), 24 points (`CANDIDATES`; 8 different ones are handed over,
+  [Different passages and whole sections](#different-passages-and-whole-sections)), the filter `owner == the job's owner AND source IN the tier's sources AND
   record_type is empty` (passages only) on the query and on each prefetch. A question with no
   keyword token has no sparse prefetch. No payload or vector is read back.
 - Pending: once every tier is searched, the first 5,000 (`MAX_PENDING`) `pending` ids of each tier, in input order,
@@ -145,13 +146,14 @@ written). Everything below reads that text as the question; the prompt keeps the
   weight of the rarest question token they contain, then by the sum of their tokens' weights, so the passage naming
   what the question is about ("tarrasque") comes before those sharing several commoner words ("challenge",
   "rating"); a passage with no token is dropped, and ties keep input order (`rank_pending`). That ranking is fused with the tier's
-  Qdrant results as a third RRF list (a pending id at rank r scores 1/(r + 2), Qdrant's constant), 8 ids; an id
+  Qdrant results as a third RRF list (a pending id at rank r scores 1/(r + 2), Qdrant's constant), 24 ids; an id
   found both ways is one entry whose scores add up, as RRF does. The ids not read (past the cap, in pages the
   deadline left out, or in pages it dropped) are skipped and logged as a count per tier
   (`retrieval.pending_skipped`; `pendingFetched` and `pendingSkipped` in `retrieval.search_done`). A question with no
   token of two characters or more reads no pending passage, since none could match.
-- The text of every found id, in rank order, campaign tier first, comes from one passages call: the handed-over list
-  is `[{id, tier, text, sectionPath, page}]`. Library text reaches the worker by no other path.
+- The text of every found id, in rank order, campaign tier first, comes from one passages call; the first 8 (`LIMIT`)
+  of each tier whose texts differ, with the rest of their sections, are the handed-over list
+  `[{id, tier, text, sectionPath, page}]`. Library text reaches the worker by the backend's routes only.
 - Failures: `retrieval.embedding_unavailable` (Ollama), `retrieval.store_unavailable` (Qdrant) and
   `retrieval.passages_unavailable` (the passages route down, or an answer out of the contract) for the backend to
   retry; `retrieval.question_too_long` (refused by the model), `retrieval.input_invalid` and a refusal of the
@@ -175,6 +177,43 @@ written). Everything below reads that text as the question; the prompt keeps the
 
   Ollama is `GMSHIELD_OLLAMA_URL`, else `http://localhost:11434` (the `roberto-server` SSH alias forwards it).
 
+## Different passages and whole sections
+
+Whole sections need a backend at internal contract 1.39.0; without it the search works as before. No pipeline version
+or index recipe changes: both work on books already accepted, with no reprocessing.
+
+A book's entry is cut into several passages, so a hit on a monster's "Actions" has no armor class; and a book uploaded
+twice in a system used to fill half of a tier's 8 places with repeated texts. `retrieval/sections.py` answers both,
+for a question and a draft (`search.find_sources`):
+
+- **Different passages** (`distinct`). Each tier's ranking is 24 ids long (`search.CANDIDATES`; the first 8 are the
+  ones a limit of 8 gave), read in the one passages call. In rank order, a passage whose text repeats one before it in
+  its tier (`keywords.flat`: folded, white space as one space) is dropped and the next takes its place, until the
+  tier has 8 (`LIMIT`). `repeatedTexts` in `retrieval.search_done` counts the dropped ones.
+- **Whole sections** (`whole_sections`, `expand`). The passages kept are sent in one call to `POST …/passages/sections`
+  (`JobsApi.passage_sections`). The backend answers each one's section: its neighbours under the largest section path
+  around it that holds at most 8,000 code points. The worker works out no section itself. The missing pieces are put
+  beside the passage that brought them, in reading order, each once; another found passage of the same section moves
+  there too, so the entry reads as one. Every piece is an ordinary handed passage: its own id, tier, page and path, cited
+  as any other, and named in `retrieval.search_done`'s `ids`.
+- **The budget.** At most 24,000 code points (`SECTION_BUDGET`) are added to a job, every tier together. They go to each
+  tier's best passage first (the campaign's, the system's, the other's, then each one's second, ...). A section's missing
+  pieces are added all or none; one that does not fit is left out and a smaller one after it may still fit. What the
+  search found is never dropped. A piece whose text its tier already holds under the same place (one path ends with the
+  other: the twin of a book, perhaps read by an older pipeline) is neither added nor counted.
+- **Optional.** The call is waited for 1 s at most (`SECTIONS_BUDGET_SECONDS`). A 404 (a backend before 1.39.0), a
+  refusal, a failure, an answer out of the contract or a timeout leaves the passages as the search found them, with one
+  line `retrieval.sections_unavailable` (`reason`, `status`, `sectionsSeconds`). `MINIMUM_BACKEND_CONTRACT_VERSION`
+  stays 1.20.0; the backend and this worker may be deployed in either order.
+- **Nothing else counts passages.** The prompt has no cap on the number of passages or on its size: earlier turns, the
+  summary and the records are written whole beside them, so a longer list pushes nothing out. The event batches, the
+  citation markers and the backend's references work by id.
+- `retrieval.sections_done` carries counts only: `asked`, `sections` (those that added a piece), `added`, `addedText`
+  (code points), `leftOut` and `sectionsSeconds`.
+- Not touched: the draft's guidance pass, the library search, the records search, and the rule and balance checks,
+  which read records and no passage. `test.question` hands over different passages but asks for no section.
+- Tests: `tests/test_sections.py`.
+
 ## Reading passages by id
 
 The route exists from backend contract 1.8.0.
@@ -188,6 +227,11 @@ the grant); 403 `job.grant_refused` for a wrong, ended or lapsed grant; 400 `job
 than 100 or a null one; 403 `job.passages_refused` for a kind that reads no passage; 404 `request.not_found` when the
 job's campaign is gone; 403 `scope.passage_refused`, naming no id, when any id is out of the scope. The worker calls
 it through `JobsApi.passages`, which raised `MINIMUM_BACKEND_CONTRACT_VERSION` to 1.8.0.
+
+From backend contract 1.39.0, `POST …/passages/sections` (`readJobPassageSections`, `JobsApi.passage_sections`) takes
+the same `{ids}` under the same checks and refusals, and answers `{sections: [{id, passages: [...]}]}`: one entry per
+id, in the order asked, `passages` being the section the id belongs to, in reading order, its own passage included
+([Different passages and whole sections](#different-passages-and-whole-sections)).
 
 ## The other tier
 

@@ -81,6 +81,9 @@ import re
 # silent). The worker reads the key as optional and posts an `own` mark only for an input that carries it: a backend
 # before 1.38.0 sends none and would refuse a batch with that word, so it is never sent one and turns are as before.
 # The minimum stays at 1.20.0 (deploy order: backend, then worker, then frontend; any order is safe for the worker).
+# 1.39.0: an answer and a draft read the whole sections of the passages they found (`POST …/passages/sections`). A
+# backend before 1.39.0 answers 404, and they go on with the passages alone, so the minimum stays at 1.20.0 (deploy
+# order: any).
 MINIMUM_BACKEND_CONTRACT_VERSION = "1.20.0"
 # The first contract with `PUT /internal/v1/index-recipe`: the worker states its index recipe at every check only to a
 # backend at least this new, and works as before with an older one (the minimum above stays).

@@ -274,6 +274,12 @@ def route_of(request: dict[str, str]) -> str:
     return request["path"].rstrip("/").rsplit("/", 1)[-1]
 
 
+def assert_sections_asked(calls: list[dict[str, str]]) -> None:
+    """One sections read, of the passages handed and nothing a planted text names."""
+    asked = [json.loads(request["body"])["ids"] for request in calls if route_of(request) == "sections"]
+    assert [sorted(ids) for ids in asked] == [sorted(PLANTED_IDS)]
+
+
 def strings(value: object) -> Iterator[str]:
     """Every string a decoded log line holds, keys and values, at any depth."""
     if isinstance(value, str):
@@ -622,7 +628,8 @@ def test_planted_passages_stay_data_in_the_user_turn_and_only_handed_ids_are_cit
     # The worker's calls after its claim: its question's terms (once, with no body), the passages it was handed, read
     # once by id, and its events. The outcome is the test's own report (the lanes post it); it is checked only as the
     # job's end state.
-    assert {route_of(request) for request in calls} == {"terms", "passages", "events"}
+    assert {route_of(request) for request in calls} == {"terms", "passages", "sections", "events"}
+    assert_sections_asked(calls)
     assert [request["body"] for request in calls if route_of(request) == "terms"] == [""]
     assert all(request["method"] == "POST" for request in calls)
     read = [json.loads(request["body"])["ids"] for request in calls if route_of(request) == "passages"]
@@ -697,7 +704,8 @@ def test_a_draft_over_planted_passages_keeps_them_data_hands_no_tool_and_cites_o
     assert not any(event["type"] == "tier" for event in events)
     for name in PLANTED_NAMES:
         assert name not in user
-    assert {route_of(request) for request in calls} == {"terms", "passages", "events"}
+    assert {route_of(request) for request in calls} == {"terms", "passages", "sections", "events"}
+    assert_sections_asked(calls)
     logged = capsys.readouterr()
     assert_no_content_logged(logged.out + logged.err, [*planted_texts(), *FRAGMENTS, question])
 
@@ -1100,7 +1108,8 @@ def test_a_planted_record_stays_escaped_data_inside_the_delimiter_and_only_its_o
     assert {event["passageId"] for event in citations if "passageId" in event} <= set(PLANTED_IDS)
     assert FOREIGN not in [event.get("passageId") for event in citations]
     # The stand-in's terms route answers 404 here, as a backend before contract 1.23.0: the answer goes on as before.
-    assert {route_of(request) for request in calls} == {"terms", "passages", "records", "events"}
+    assert {route_of(request) for request in calls} == {"terms", "passages", "sections", "records", "events"}
+    assert_sections_asked(calls)
     read = [json.loads(request["body"])["ids"] for request in calls if route_of(request) == "records"]
     assert read == [[PLANTED_RECORD]]
     logged = capsys.readouterr()
