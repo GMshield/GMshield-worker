@@ -51,7 +51,7 @@ when it lists none. `fake:refusal` and `fake:truncated` give no call and their s
 Internal contract 1.34.0: when a turn's decision schema (`INTENT_TOOL`, as `lanes.turn.INTENT_TITLE` names it) is
 bound as structured output, the answer is one call of it: `{kind: "draft"}` when the request (the `<question>` element
 only, never an earlier turn) holds a `fake:draft` line or opens with a word that asks for content, after any polite
-opening such as "poderia" or "could you" (`_INTENT_REQUEST`: crie, escreva, gere, monte, adicione, registre, defina,
+opening such as "poderia" or "could you" (`_opens_a_request`: crie, escreva, gere, monte, adicione, registre, defina,
 anote, create, write, generate, build, draft, add, record, register, define); and, as the decision's tie rule says, when
 the user turn's `<area>` is a creation assistant's (`_CREATION_AREA`) and the request holds no question mark: there a
 request that states content is a draft. Else `{kind: "question"}`. `fake:refusal` and `fake:truncated` give no call and
@@ -165,12 +165,34 @@ _QUESTION = re.compile(r"<question>(.*?)</question>", re.DOTALL)
 _RECORD_TYPE = re.compile(r'<record-type key="([a-z][a-z0-9_]{0,31})">', re.ASCII)
 # Internal contract 1.34.0: a turn's decision schema, and the words that open a request for content.
 INTENT_TOOL = "turn_intent"
-_INTENT_REQUEST = re.compile(
-    r"\s*(?:(?:por favor|please|poderia|pode|could you|can you|would you)[,\s]+)?"
-    r"(?:crie|criar|escreva|gere|monte|adicione|adicionar|registre|registrar|defina|definir|anote|anotar"
-    r"|create|write|generate|build|draft|add|record|register|define)\b",
-    re.IGNORECASE,
-)
+_INTENT_OPENERS = ("por favor", "please", "poderia", "pode", "could you", "can you", "would you")
+_INTENT_VERBS = frozenset(
+    {
+        "crie", "criar", "escreva", "gere", "monte", "adicione", "adicionar", "registre", "registrar", "defina",
+        "definir", "anote", "anotar", "create", "write", "generate", "build", "draft", "add", "record", "register",
+        "define",
+    }
+)  # fmt: skip
+
+
+def _opens_a_request(asked: str) -> bool:
+    """Whether `asked` opens with a word that asks for content, after one polite opener at most ("poderia",
+    "could you"). Plain string steps, not a regular expression: an optional group followed by runs of blanks is
+    matched in more than one way, which SonarQube refuses (S8786)."""
+    rest = asked.lstrip().lower()
+    for opener in _INTENT_OPENERS:
+        after = rest[len(opener) :]
+        if rest.startswith(opener) and after[:1] in (",", " ", "\t", "\n", "\r"):
+            rest = after.lstrip(", \t\n\r")
+            break
+    word = []
+    for char in rest:
+        if not (char.isalnum() or char == "_"):
+            break
+        word.append(char)
+    return "".join(word) in _INTENT_VERBS
+
+
 # The area of a creation assistant in a decision's user turn, as `lanes.turn.AREA_LABELS` describes each of them.
 _CREATION_AREA = re.compile(r"<area>[^<]*creation assistant[^<]*</area>")
 # The GM's own content: the words that open its rules in a draft's system message (`lanes.draft.OWN_RULES`), the line of
@@ -366,7 +388,7 @@ def fake_intent(text: str) -> dict[str, str]:
     # The request is the user turn's last `<question>`: the last turn's own comes before it, inside the delimiter.
     requests = _QUESTION.findall(text)
     asked = html.unescape(requests[-1]) if requests else ""
-    wanted = DRAFT_PROPOSAL in asked or _INTENT_REQUEST.match(asked) is not None
+    wanted = DRAFT_PROPOSAL in asked or _opens_a_request(asked)
     stated = "?" not in asked and _CREATION_AREA.search(text) is not None
     return {"kind": "draft" if wanted or stated else "question"}
 
