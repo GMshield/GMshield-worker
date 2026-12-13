@@ -55,8 +55,10 @@ opening such as "poderia" or "could you" (`_opens_a_request`: crie, escreva, ger
 anote, create, write, generate, build, draft, add, record, register, define); and, as the decision's tie rule says, when
 the user turn's `<area>` is a creation assistant's (`_in_a_creation_area`) and the request holds no question mark: there
 a
-request that states content is a draft. Else `{kind: "question"}`. `fake:refusal` and `fake:truncated` give no call and
-their stop, as for the other schemas.
+request that states content is a draft. Else `{kind: "question"}`. The answer's search plan (`lanes.plan`) is the rest
+of a `fake:names <name> | <name>` line of the request as `names` and of a `fake:searches <query> | <query>` line as
+`searches`, each an empty list without its line, so no recorded flow moves. `fake:refusal` and `fake:truncated` give no
+call and their stop, as for the other schemas.
 
 The GM's own content: when a draft's system message holds the rules on it (`OWN_MARKER`, the words that open them in
 `lanes.draft.DRAFT_PROMPT`) and the request (the `<question>` element) holds a `fake:own <text>` line (`OWN`), the draft
@@ -173,6 +175,11 @@ _QUESTION = re.compile(r"<question>(.*?)</question>", re.DOTALL)
 _RECORD_TYPE = re.compile(r'<record-type key="([a-z][a-z0-9_]{0,31})">', re.ASCII)
 # Internal contract 1.34.0: a turn's decision schema, and the words that open a request for content.
 INTENT_TOOL = "turn_intent"
+# The search plan a decision's answer holds (the same linear shape as a record's line).
+NAMES = "fake:names"
+SEARCHES = "fake:searches"
+_NAMES_LINE = re.compile(r"fake:names[ \t]+([^\s<][^\n<]{0,499})")
+_SEARCHES_LINE = re.compile(r"fake:searches[ \t]+([^\s<][^\n<]{0,999})")
 _INTENT_OPENERS = ("por favor", "please", "poderia", "pode", "could you", "can you", "would you")
 _INTENT_VERBS = frozenset(
     {
@@ -415,7 +422,7 @@ def fake_draft_proposal(text: str) -> dict[str, str | None]:
     return {"name": DRAFT_DEFAULT_NAME, "recordType": first.group(1) if first is not None else None}
 
 
-def fake_intent(text: str) -> dict[str, str]:
+def fake_intent(text: str) -> dict[str, Any]:
     """The fake's decision on a turn (internal contract 1.34.0), as the module says: `draft` for a request with a
     `fake:draft` line, one that opens with a word asking for content, or one with no question mark in a creation
     assistant; else `question`."""
@@ -424,7 +431,17 @@ def fake_intent(text: str) -> dict[str, str]:
     asked = html.unescape(requests[-1]) if requests else ""
     wanted = DRAFT_PROPOSAL in asked or _opens_a_request(asked)
     stated = "?" not in asked and _in_a_creation_area(text)
-    return {"kind": "draft" if wanted or stated else "question"}
+    return {
+        "kind": "draft" if wanted or stated else "question",
+        "names": _listed(_NAMES_LINE, asked),
+        "searches": _listed(_SEARCHES_LINE, asked),
+    }
+
+
+def _listed(line: re.Pattern[str], asked: str) -> list[str]:
+    """The texts of the request's directive line, split at each `|`; none without the line."""
+    found = line.search(asked)
+    return [html.unescape(part.strip()) for part in found.group(1).split("|")] if found is not None else []
 
 
 def stated_content(system: str, asked: str) -> str | None:

@@ -19,7 +19,9 @@ The kind is registered in every mode (`lanes/answer.py`), on the interactive lan
   LangGraph graph (`agents.graphs.answer_graph` around `AnswerWithTools` with no tools, compiled by `compile_graph`)
   with `models.chat.chat_model(job.model)`. The `SystemMessage` holds instructions only: answer only from the
   passages, write `[[<passage id>]]` after each statement, answer in the question's language, and say so in one
-  sentence when the passages do not answer. The one `HumanMessage` holds the passages as data blocks
+  sentence when the passages do not answer. A game element's name stays as its source prints it, with the translation
+  in parentheses at the first mention, and a name the GM gave is never translated (`TERMS_RULE`, which a draft's
+  prompt holds too). The one `HumanMessage` holds the passages as data blocks
   (`<passage id="…" tier="campaign" section="Magias > Fire Bolt">text</passage>`, XML-escaped, in the backend's
   tier order) inside Azure's document delimiter
   (`""" <documents>` … `</documents> """`, sent to every provider; none when no passage was found), then
@@ -107,7 +109,7 @@ Continuity (no contract change): `HISTORY_RULE` also says whose words the earlie
 is the GM's own words: when the question is answered only by something the GM stated there (a rule, a ruling, a
 definition) and by no source, the answer gives it, says in plain words that this is what the GM said earlier in
 this conversation and not something from the sources, writes no marker after it, and says in one sentence that
-the sources do not cover it (in place of "the sources do not answer"). When a source also speaks, its version is
+it was not found in the sources (in place of the sentence that the answer was not found). When a source also speaks, its version is
 stated with its marker and the GM's statement separately, as the GM's. An earlier answer is only what the
 assistant wrote: its claims are never stated as facts. `SYSTEM_PROMPT` forbids a source's marker after anything
 that source does not say, "even when it mentions the same name", and treats what the question itself states as
@@ -279,7 +281,7 @@ draft and a turn the worker decides on therefore first ask the claim's model wha
   before) and the "none were found" line; the decision of a `conversation.turn` (it reads the wording of the
   request, and the last turn already); the draft's proposal and its fallback name; the backend's term resolution
   (`POST …/terms` has no body: the backend matches the turn's own question, and its names still join the keyword
-  query); a draft's guidance pass (its own fixed query). The library search, the rule check and the balance check
+  query); a draft's guidance passes (their own fixed queries). The library search, the rule check and the balance check
   carry no earlier turns and are untouched.
 - Usage: the call's usage, when the provider sent one, goes with the job's outcome (`Outcome.usage`), done or
   failed, as a turn's decision and a draft's proposal do; the answer's own still goes with its batches. In a
@@ -357,7 +359,7 @@ character, the outline of a story) becomes a draft the GM can save; saving stays
   ([Different passages and whole sections](retrieval.md#different-passages-and-whole-sections)).
 - No source: a request that holds content of the GM's own is always drafted, from that content alone when the
   search finds nothing or no tier has a source (`find_sources` then hands nothing and the user turn holds the
-  "none were found" line). The one sentence "nothing in the sources fits" is only for a request that holds no
+  "none were found" line). The one sentence that nothing was found in the sources is only for a request that holds no
   content of the GM's own. The Story 7.4 mechanics rules keep their own case: an idea whose request asks how the
   system expresses it, and that no source is close to, still gets that sentence; a request that states the
   content itself to be kept is not such a request.
@@ -458,15 +460,18 @@ the request, else "Rascunho simulado" with the first key (null without keys). Th
 This changes no contract, pipeline version or index recipe. `DRAFT_PROMPT` ends
 with the fit rules (instructions only, no scale and no digit): for a loot or encounter request only, loot only of
 items the sources tie to a creature of that strength, an encounter's difficulty in the system's own label by its own
-rule for the `<party>`, one sentence and no label when the sources give no guidance, and a last "Base do ajuste" /
+rule for the `<party>`, a plain warning right after the heading when the encounter is beyond the hardest difficulty
+the sources give that party, one sentence and no label when no guidance was found, and a last "Base do ajuste" /
 "Basis of the fit" section (the creature, the party's size and level or "não definido", the guidance's `[[id]]`).
-`DraftJob.sources` runs one more `rank_tiers` pass after the draft's own search (`search.find_guidance` with the fixed
-bilingual `draft.GUIDANCE_QUERY`, at most `GUIDANCE_LIMIT` passages per tier, passages only, no term resolution, the
+`DraftJob.sources` runs two more `rank_tiers` passes after the draft's own search (`search.find_guidance` with each of
+the fixed bilingual `draft.GUIDANCE_QUERIES`, an encounter's difficulty and a creature's treasure, at most
+`GUIDANCE_LIMIT` passages per tier each, passages only, no term resolution, the
 same scope and grant) and merges the passages not handed already, each tier's after that tier's
 (`retrieval.guidance_done`: counts and added ids). A failed guidance pass is logged (`draft.guidance_unavailable`) and
-the draft goes on with its first sources. An answer searches as before. The fake model fits a loot or encounter draft
-when its system message holds `FIT_MARKER`, citing the passages that hold `fake:guidance`. The guidance query's
-vector is recorded in `tests/fixtures/retrieval/vectors.json`.
+the draft goes on with the sources found before it. One query for both found the treasure rules and missed the table of
+an encounter's budget, so each has its own pass. An answer searches as before. The fake model fits a loot or encounter draft
+when its system message holds `FIT_MARKER`, citing the passages that hold `fake:guidance`. The guidance queries'
+vectors are recorded in `tests/fixtures/retrieval/vectors.json`.
 
 ## A turn the worker decides on (`conversation.turn`)
 
@@ -474,8 +479,9 @@ The kind (`lanes/turn.py`) comes from a backend at internal contract 1.34.0, wit
 GM does not choose between asking and creating: a job of kind `conversation.turn` has a draft's input and `area`,
 the part of the application the GM is in (`questions`, `rules`, `stories`, `character-creation`, `monsters`,
 `encounters`; an area this worker does not know reads as none). One
-`structured_call` of the claim's model decides what the request is (`INTENT_MAX_TOKENS` 64,
-`INTENT_TIMEOUT_SECONDS` 10; schema `turn_intent`: `kind`, `question` or `draft`; system message `INTENT_PROMPT`,
+`structured_call` of the claim's model decides what the request is (`INTENT_MAX_TOKENS` 600,
+`INTENT_TIMEOUT_SECONDS` 10; schema `turn_intent`: `kind`, `question` or `draft`, and the
+[search plan](#the-search-plan), `names` and `searches`; system message `INTENT_PROMPT`,
 instructions only; the area's description, the GM's requests before the last turn (questions only, each cut to 400
 code points, no answer), the conversation's last turn with the first 600 code points of its answer, and the
 request in the user turn, as data). A call that is refused, truncated, unavailable, invalid or that
@@ -509,6 +515,44 @@ record, register, define), or one with no question mark when the area is a creat
 `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.20.0; deploy this worker first, then the backend, then the frontend: a
 backend that records such turns needs a worker that knows the kind (an older one fails them with
 `worker.unknown_kind`).
+
+### The search plan
+
+A request in Portuguese did not find a name an English book prints ("besta pesada", "Heavy Crossbow"), and one search
+for a whole character sheet or encounter found some of its parts only (QA of 2026-12-13). The decision's answer
+therefore also holds a plan of what to search for (`lanes/plan.py`), with no further call and no contract change:
+
+- `names`: the names of the game elements the request is about, as a book in the other language prints them. Those the
+  text does not hold yet are added in brackets to what is searched, the question or its standalone query
+  (`with_names`), for a question and for a draft. A text the embedder then refuses as too long is searched as written.
+- `searches`: for a draft only, one short query for each part of the content a book describes in a place of its own (a
+  class at a level, a species, a background, each creature of an encounter). Each is one more `search.find_guidance`
+  pass after the guidance ones, none started past 6 s (`draft.PLANNED_SECONDS`), its passages with their whole sections
+  ([whole sections](retrieval.md#different-passages-and-whole-sections), at most 8,000 code points added per query).
+
+The plan only steers the search. Nothing of it is written in a prompt, shown to the GM or logged (`turn.decided` has the
+counts `names` and `searches`), so an answer still rests on the passages alone, and the names come from the model
+without opening the closed scope. It is checked and trusted in nothing: at most 6 names of 80 code points and 4 queries
+of 200; an entry that is no text, blank, too long or repeated is left out; a decision that fell back has none. A job of
+kind `question.answer` or `content.draft` has no plan. The fake model answers an empty one, or the parts of a request's
+`fake:names a | b` and `fake:searches a | b` lines.
+
+### What the story assistant may invent
+
+Dalton's decision of 2026-12-13: in Criação de Histórias a draft may invent people, places, events and motives, so a
+GM whose library holds no setting still gets a story. `AREA_RULES["stories"]` sets the limits: rules, numbers,
+statistics and abilities still come only from the sources or the GM; a source is used only when it fits the story asked
+for; nothing comes from a published setting the library does not hold; what was invented has no marker and is listed
+under a closing heading ("Inventado nesta história" / "Invented in this story"). Every other area stays closed: the GM's
+own content and the sources.
+
+### What the search did not find
+
+The prompt holds what a search found, not the library, so neither an answer nor a draft may say that the sources do not
+have something: `SYSTEM_PROMPT` and `DRAFT_PROMPT` ask for "Não encontrei isso nas fontes" / "Não encontrei nas fontes:
+...", once, instead of a field "not informed". The backend's silence does not read that text: it comes from the
+references and the tier marks, and the app then shows its own sentence (frontend `conversation.silent`), which says the
+same.
 
 ## The party's size and level
 

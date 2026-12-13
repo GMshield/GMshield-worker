@@ -599,7 +599,10 @@ def test_a_follow_up_draft_searches_with_the_query_and_keeps_the_request_for_the
 
     assert outcome.result == {"proposal": {"name": "Mapa das minas", "recordType": "item"}}
     # The sources by the standalone query, then the guidance pass by its own fixed query: never the request.
-    assert ollama.calls == [[embedding.query_input(STANDALONE)], [embedding.query_input(draft.GUIDANCE_QUERY)]]
+    assert ollama.calls == [
+        [embedding.query_input(STANDALONE)],
+        *([embedding.query_input(query)] for query in draft.GUIDANCE_QUERIES),
+    ]
     # Three calls: the query, the draft, the proposal. The last two read the GM's own request.
     assert len(seen) == 3
     assert [str(m.content) for m in seen[0] if isinstance(m, SystemMessage)] == [standalone.REWRITE_PROMPT]

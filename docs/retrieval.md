@@ -210,8 +210,10 @@ for a question and a draft (`search.find_sources`):
   citation markers and the backend's references work by id.
 - `retrieval.sections_done` carries counts only: `asked`, `sections` (those that added a piece), `added`, `addedText`
   (code points), `leftOut` and `sectionsSeconds`.
-- Not touched: the draft's guidance pass, the library search, the records search, and the rule and balance checks,
-  which read records and no passage. `test.question` hands over different passages but asks for no section.
+- A draft's planned queries ([the search plan](conversation-jobs.md#the-search-plan)) complete the sections of what each
+  adds, within 8,000 code points a query (`GUIDANCE_SECTION_BUDGET`).
+- Not touched: the draft's two fixed guidance passes, the library search, the records search, and the rule and balance
+  checks, which read records and no passage. `test.question` hands over different passages but asks for no section.
 - Tests: `tests/test_sections.py`.
 
 ## Reading passages by id

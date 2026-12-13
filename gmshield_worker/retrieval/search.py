@@ -68,7 +68,7 @@ over the turn's own question). From internal contract 1.37.0 it also carries the
    missing pieces join the passages, within a budget of text (`sections.whole_sections`): a hit on a monster's actions
    brings its armor class, hit points and ability scores. Each piece is an ordinary handed passage. An older backend, a
    failure or a timeout leaves the passages as they were. `retrieval.search_done` counts and names all of them. The
-   library search, the records and the guidance pass (below) do neither.
+   library search and the records do neither; a guidance pass (below) completes its sections only for a planned query.
 
 The library search (Story 3.9, `lanes/search.py`) reuses steps 1 to 4 (`rank_tiers`) on the backend's search input
 (`Scopes.searchInput`: the same shape with `query`, 1 to `MAX_QUERY` code points, in place of `question`;
@@ -155,7 +155,7 @@ from gmshield_worker.log import TraceLog
 from gmshield_worker.retrieval import sections
 from gmshield_worker.retrieval.embedding import Embedder, EmbeddingFailed
 from gmshield_worker.retrieval.indexing import StoreFactory, is_record_type
-from gmshield_worker.retrieval.keywords import KEY_BYTES, Sparse, query_vector, tokens
+from gmshield_worker.retrieval.keywords import KEY_BYTES, Sparse, flat, query_vector, tokens
 from gmshield_worker.retrieval.store import (
     PASSAGES,
     RECORDS,
@@ -215,6 +215,9 @@ RESOLVED_LIMIT = RECORD_LIMIT * 3
 # Story 7.3: the most passages a draft's guidance pass ranks per tier (`find_guidance`), half an answer's `LIMIT`, so
 # the guidance adds at most that many passages per tier to the draft's prompt.
 GUIDANCE_LIMIT = LIMIT // 2
+# The most text the sections of one such pass may add (a query of the turn's search plan), in code points: one section
+# as the backend cuts it, so a draft with every planned query adds a bounded text.
+GUIDANCE_SECTION_BUDGET = sections.SECTION_BUDGET // 3
 # Story 4.6: the line of a term resolution that gave nothing to use (timeout, refusal, failure, an older backend).
 TERMS_UNAVAILABLE = "answer.terms_unavailable"
 # Story 5.5 part A: the line of an overriding artifact's read that failed; the records then answer without the mark.
@@ -1226,11 +1229,15 @@ def find_guidance(
     reader: PassageReader,
     log: TraceLog,
     clock: Callable[[], float] = time.monotonic,
+    section_reader: sections.SectionReader | None = None,
+    sections_budget: float = sections.SECTIONS_BUDGET_SECONDS,
 ) -> Sources:
     """Story 7.3: `found` with the passages a second pass finds for `query` (`rank_tiers` over the same scope, at most
     `GUIDANCE_LIMIT` per tier, passages only, no term resolution), as the module says: each id not handed already is
     read in one call and placed after the last passage of its tier, the tiers kept in the backend's order; the records
-    are unchanged. Raises `SearchFailed` as `find_sources` does."""
+    are unchanged. With a `section_reader` (a query of the turn's search plan, `lanes.plan`: a creature's entry, a
+    class), the passages it adds come with the rest of their sections too, within `GUIDANCE_SECTION_BUDGET`. Raises
+    `SearchFailed` as `find_sources` does."""
     job_id = str(job.job_id)
     ranked = rank_tiers(
         job,
@@ -1250,10 +1257,24 @@ def find_guidance(
                 tiers.setdefault(passage_id, ranking.tier)
     added: list[Handed] = []
     if tiers:
-        added = [
-            Handed(item.passage_id, item.tier, item.page, item.text, list(item.section_path))
-            for item in read_passages(reader, job, list(tiers), tiers)
-        ]
+        read = read_passages(reader, job, list(tiers), tiers)
+        if section_reader is not None:
+            read = sections.whole_sections(
+                section_reader,
+                job,
+                read,
+                log=log,
+                seconds=sections_budget,
+                budget=GUIDANCE_SECTION_BUDGET,
+                held=have,
+            )
+        # A book in a system twice: a text its tier already hands over adds nothing, this pass's own included.
+        texts = {(item.tier, flat(item.text)) for item in found.passages}
+        for item in read:
+            text = (item.tier, flat(item.text))
+            if text not in texts:
+                texts.add(text)
+                added.append(Handed(item.passage_id, item.tier, item.page, item.text, list(item.section_path)))
     order = {tier: index for index, tier in enumerate(TIERS)}
     # A stable sort: each tier's guidance passages come after that tier's own, in their rank order.
     passages = sorted([*found.passages, *added], key=lambda item: order.get(item.tier, len(TIERS)))
