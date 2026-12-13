@@ -1040,7 +1040,8 @@ def test_the_fit_rules_are_instructions_only_with_no_digit_and_open_with_the_fak
     ):
         assert said in rules, said
     # No scale, table or formula: not a digit anywhere in the prompt, nor in the guidance query.
-    assert not any(character.isdigit() for character in prompt)
+    # The example of a roll's marker is the one place with digits: no formula can be shown without them.
+    assert not any(character.isdigit() for character in prompt.replace(answer.DICE_RULE, ""))
     assert not any(character.isdigit() for query in draft.GUIDANCE_QUERIES for character in query)
     assert fake.FIT_MARKER not in answer.SYSTEM_PROMPT
     assert fake.FIT_MARKER not in draft.DRAFT_MODEL_KNOWLEDGE_RULE
@@ -1339,7 +1340,8 @@ def test_the_mechanics_rules_are_instructions_only_with_no_digit_and_open_with_t
         "when a later rule allows your own knowledge, that rule decides instead what such a draft holds",
     ):
         assert said in rules, said
-    assert not any(character.isdigit() for character in prompt)
+    # The example of a roll's marker is the one place with digits: no formula can be shown without them.
+    assert not any(character.isdigit() for character in prompt.replace(answer.DICE_RULE, ""))
     assert "[[tier:model]]" not in prompt
     assert fake.MECHANICS_MARKER not in answer.SYSTEM_PROMPT
     assert fake.MECHANICS_MARKER not in draft.DRAFT_MODEL_KNOWLEDGE_RULE
@@ -1764,17 +1766,7 @@ def test_answers_and_drafts_keep_the_names_of_game_elements_as_the_source_prints
 
 
 @pytest.mark.parametrize("prompt", [answer.SYSTEM_PROMPT, draft.DRAFT_PROMPT])
-def test_answers_and_drafts_never_roll_dice_nor_write_in_the_language_of_the_sources(prompt: str) -> None:
-    assert prompt.count(answer.DICE_RULE) == 1
-    for said in (
-        "never write that you rolled, and never write a result as if dice had given it",
-        "even when the GM asks you to roll",
-        "Say in one sentence that you do not roll dice",
-        "An average that a source prints is no roll",
-    ):
-        assert said in answer.DICE_RULE, said
-    assert not any(character.isdigit() for character in answer.DICE_RULE)
-    assert prompt.split(answer.DICE_RULE)[1][0].isupper()
+def test_answers_and_drafts_are_written_in_the_language_of_the_requests_own_words(prompt: str) -> None:
     assert "own words are in" in prompt
     assert "whatever the language of the sources, of the earlier turns or of the examples in these rules" in prompt
 

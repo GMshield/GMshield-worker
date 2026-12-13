@@ -21,8 +21,8 @@ The kind is registered in every mode (`lanes/answer.py`), on the interactive lan
   passages, write `[[<passage id>]]` after each statement, answer in the question's language, and say so in one
   sentence when the passages do not answer. A game element's name stays as its source prints it, with the translation
   in parentheses at the first mention, and a name the GM gave is never translated (`TERMS_RULE`, which a draft's
-  prompt holds too). It never rolls dice or writes a result as if it had (`DICE_RULE`, a draft's too): it says so and
-  gives the dice, the modifier and the table, for the GM to roll in the campaign's Shield. The one `HumanMessage` holds the passages as data blocks
+  prompt holds too). It never makes a dice result up (`DICE_RULE`, a draft's too): it writes the formula in a marker
+  and the worker [rolls it](#dice). The one `HumanMessage` holds the passages as data blocks
   (`<passage id="…" tier="campaign" section="Magias > Fire Bolt">text</passage>`, XML-escaped, in the backend's
   tier order) inside Azure's document delimiter
   (`""" <documents>` … `</documents> """`, sent to every provider; none when no passage was found), then
@@ -568,6 +568,27 @@ have something: `SYSTEM_PROMPT` and `DRAFT_PROMPT` ask for "Não encontrei isso 
 never for a field it leaves out, for what the GM made up, or for a part an earlier draft of the conversation had. The backend's silence does not read that text: it comes from the
 references and the tier marks, and the app then shows its own sentence (frontend `conversation.silent`), which says the
 same.
+
+### Dice
+
+A model asked to roll wrote results of its own (QA of 2026-12-13). The worker now rolls, and the model never holds a
+result:
+
+- **The marker.** `DICE_RULE` asks for `[[roll:<formula>]]` where a result belongs, only when the request asks for a
+  roll. `CitationMarkers(roll=dice.rolled)` replaces it while the text streams: `[[roll:2d6+3]]` becomes
+  `2d6+3 (4, 5) = 12`, display text like any other, with no further model call and no tool. A text that is no formula is
+  shown as it was written, with nothing rolled.
+- **The rules** (`dice.py`) are the dice roller's: the frontend's `src/dice.ts` defines them, the backend's
+  `DiceFormula` copies them, and the same formulas test the three. Each die comes from `secrets.randbelow`.
+- **What it does not do.** The model writes before it knows a result, so it cannot say whether an attack hit or which
+  row of a table came up: it gives the number to reach, or the rows with their ranges.
+- **Not silent.** A roll has no source to cite, and an answer with no reference is hidden. When an attempt rolled and its
+  input carries `rolls` (internal contract 1.40.0), the worker posts one `tier` event of the word `roll` at offset 0.
+  Without that key (an older backend) nothing is posted, and an answer that only rolls is hidden as before. The word is
+  never the model's: a `[[tier:roll]]` it writes is removed.
+- A marker in a passage or in the GM's message is text: only what the model writes is read. `answer.ended` logs `rolls`,
+  the number made, never a formula or a result.
+- Tests: `tests/test_dice.py`.
 
 ## The party's size and level
 

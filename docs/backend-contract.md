@@ -84,6 +84,7 @@ each is simply absent until the backend reaches the version named.
 | 1.37.0 | the conversation's running summary (`summary`, `unsummarized`, `summaryThrough`; `conversationSummary`) | [conversation jobs](conversation-jobs.md#a-running-summary-of-the-older-turns) |
 | 1.38.0 | the own-content mark (`ownContent` in the input; a `tier` event of the word `own`) | [conversation jobs](conversation-jobs.md#the-own-content-mark) |
 | 1.39.0 | the whole sections of the passages found (`POST …/passages/sections`) | [retrieval](retrieval.md#different-passages-and-whole-sections) |
+| 1.40.0 | the mark of a text that holds rolled dice (`rolls` in the input; a `tier` event of the word `roll`) | [conversation jobs](conversation-jobs.md#dice) |
 
 ## Deploy order
 

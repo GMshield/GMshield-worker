@@ -102,6 +102,7 @@ from xml.sax.saxutils import escape, quoteattr
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from gmshield_worker import dice
 from gmshield_worker.agents.graphs import AnswerWithTools, answer_graph, run_graph
 from gmshield_worker.backend.client import ClaimedJob, Outcome
 from gmshield_worker.lanes import standalone
@@ -114,6 +115,7 @@ from gmshield_worker.models.chat import chat_model
 from gmshield_worker.models.output import (
     MODEL_TIER,
     OWN_TIER,
+    ROLL_TIER,
     UNAVAILABLE,
     CitationMarkers,
     ModelEvent,
@@ -167,14 +169,18 @@ TERMS_RULE = (
     "Write everything else in that language: the sentences, the labels of the fields and the ordinary words. Never "
     "translate a name that the GM gave to something of the GM's own. "
 )
-# No dice (an answer and a draft): the worker has no way to roll, and a model asked to roll wrote results of its own
-# (QA of 2026-12-13). The application's dice roller is on a campaign's Shield page.
+# Dice (an answer and a draft): a model asked to roll wrote results of its own (QA of 2026-12-13). It writes the formula
+# in a marker, and `dice.rolled` makes the roll in its place (`CitationMarkers`), so the model never holds a result.
 DICE_RULE = (
-    "You cannot roll dice or pick anything at random: never write that you rolled, and never write a result as if dice "
-    "had given it, even when the GM asks you to roll. Say in one sentence that you do not roll dice, and give what the "
-    "GM needs to roll (the dice, the modifier and the table, as the sources give them): the GM can roll it in the "
-    "Shield of the campaign ('Escudo' in Portuguese), which has a dice roller. An average that a source prints is no "
-    "roll: you may give it, called an average. "
+    "You never roll dice and never make up a result: the application rolls for you. When the request asks for a roll "
+    "(an initiative, an attack, a damage, an ability score, a table), write [[roll:<formula>]] where the result "
+    "belongs, for example [[roll:1d20+2]], one marker for each roll: the application replaces it with the formula, "
+    "each die and the total, so write neither the formula nor a result beside it. A formula holds only dice and whole "
+    "numbers joined by +, - or *: the dice and the modifier that the sources or the GM give. You do not see the "
+    "result, so never write a number as if it were one, and never say what happened because of it: say what to compare "
+    "it with instead (the number to reach, or the rows of the table with their ranges). Write the marker only when the "
+    "request asks for a roll; otherwise write the dice as plain text. A roll that an earlier answer shows was made by "
+    "the application: when the request refers to it, use its result and do not roll again. "
 )
 # Instructions only: library text never goes in here (it comes in the user turn, as data).
 SYSTEM_PROMPT = (
@@ -535,7 +541,7 @@ class AnswerJob:
 
         handed, records = sources.passages, sources.records
         searched = time.monotonic()
-        markers = CitationMarkers()
+        markers = CitationMarkers(roll=dice.rolled)
         markers.give(item.passage_id for item in handed)
         markers.give((item.record_id for item in records), records=True)
         markers.give_tiers(item.tier for item in handed)
@@ -597,8 +603,10 @@ class AnswerJob:
         try:
             state = run_graph(answer_graph(node), {"messages": messages, "calls": 0})
             if state.get("failed") is None and not batcher.halted and not cancel.is_set():
-                # Contract 1.38.0: the worker's own marks ride the last batch, before the outcome.
-                for mark in self.closing(checked, "".join(sent), tuple(marks)):
+                # Contract 1.38.0: the worker's own marks ride the last batch, before the outcome. Contract 1.40.0: a
+                # roll has no source to cite; its mark keeps the text from being taken for silence.
+                rolled = [TierMark(ROLL_TIER, 0)] if markers.rolls and checked.rolls else []
+                for mark in (*rolled, *self.closing(checked, "".join(sent), tuple(marks))):
                     emit(mark)
         finally:
             batcher.close(FLUSH_SECONDS)
@@ -613,6 +621,7 @@ class AnswerJob:
             events=batcher.posted_events,
             stopped=stopped,
             code=failed or batcher.refused or "none",
+            rolls=markers.rolls,
             ownContent=any(mark.tier == OWN_TIER for mark in marks),
             answerSeconds=round(time.monotonic() - searched, 3),
         )

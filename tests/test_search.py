@@ -922,6 +922,9 @@ def test_an_unrecorded_question_fails_the_test(stand_in: StandIn, indexed: Libra
         {"ownContent": "true"},
         {"ownContent": 1},
         {"ownContent": None},
+        # Contract 1.40.0: so is rolls.
+        {"rolls": "true"},
+        {"rolls": None},
         # Story 3.10: history, when present, is at most 6 earlier turns of exactly a question and an answer.
         {"history": None},
         {"history": {"question": "x", "answer": "y"}},
@@ -1009,6 +1012,8 @@ def test_own_content_is_read_from_the_input_and_absent_is_off() -> None:
     assert search.question_input(raw).own_content is False
     assert search.question_input({**raw, "ownContent": False}).own_content is False
     assert search.question_input({**raw, "ownContent": True}).own_content is True
+    assert search.question_input(raw).rolls is False
+    assert search.question_input({**raw, "rolls": True}).rolls is True
 
 
 def test_the_handed_over_ids_are_logged_never_the_question_a_text_or_the_key(

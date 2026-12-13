@@ -316,7 +316,8 @@ class QuestionInput:
     to fold); all three absent from an older backend's input, they are None, none and None. A turn is in at most one
     of `history`, `unsummarized` and the summary. `own_content` (contract 1.38.0) is whether the backend takes a
     `tier` event of the word `own` (a part that holds the GM's own content): absent from an older backend's input, it
-    is false, and no such event is ever posted (that backend would refuse the batch). Retrieval reads `question`
+    is false, and no such event is ever posted (that backend would refuse the batch). `rolls` (contract 1.40.0) says
+    the same of the word `roll` (the text holds dice the worker rolled). Retrieval reads `question`
     alone."""
 
     owner: str
@@ -333,6 +334,7 @@ class QuestionInput:
     content: Rule | None = field(default=None, repr=False)
     summary: str | None = field(default=None, repr=False)
     own_content: bool = False
+    rolls: bool = False
     unsummarized: tuple[EarlierTurn, ...] = field(default=(), repr=False)
     summary_through: str | None = field(default=None, repr=False)
 
@@ -573,6 +575,7 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
         raise InputInvalid
     model_knowledge = _switch(raw, "modelKnowledge")
     own_content = _switch(raw, "ownContent")
+    rolls = _switch(raw, "rolls")
     if field != "question" and "history" in raw:
         raise InputInvalid
     if field not in ("query", "content") and "recordType" in raw:
@@ -603,6 +606,7 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
         unsummarized=_history(raw["unsummarized"], MAX_UNSUMMARIZED) if "unsummarized" in raw else (),
         summary_through=_summary_through(raw.get("summaryThrough")),
         own_content=own_content,
+        rolls=rolls,
     )
 
 
