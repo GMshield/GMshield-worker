@@ -50,9 +50,17 @@ when it lists none. `fake:refusal` and `fake:truncated` give no call and their s
 
 Internal contract 1.34.0: when a turn's decision schema (`INTENT_TOOL`, as `lanes.turn.INTENT_TITLE` names it) is
 bound as structured output, the answer is one call of it: `{kind: "draft"}` when the request (the `<question>` element
-only, never the area or the last turn) holds a `fake:draft` line or opens with a word that asks for content
-(`_INTENT_REQUEST`: crie, escreva, gere, monte, create, write, generate, build, draft), else `{kind: "question"}`.
-`fake:refusal` and `fake:truncated` give no call and their stop, as for the other schemas.
+only, never an earlier turn) holds a `fake:draft` line or opens with a word that asks for content, after any polite
+opening such as "poderia" or "could you" (`_INTENT_REQUEST`: crie, escreva, gere, monte, adicione, registre, defina,
+anote, create, write, generate, build, draft, add, record, register, define); and, as the decision's tie rule says, when
+the user turn's `<area>` is a creation assistant's (`_CREATION_AREA`) and the request holds no question mark: there a
+request that states content is a draft. Else `{kind: "question"}`. `fake:refusal` and `fake:truncated` give no call and
+their stop, as for the other schemas.
+
+The GM's own content: when a draft's system message holds the rules on it (`OWN_MARKER`, the words that open them in
+`lanes.draft.DRAFT_PROMPT`) and the request (the `<question>` element) holds a `fake:own <text>` line (`OWN`), the draft
+holds that text as one uncited line (`OWN_FIELD`) before its cited fields, and is written with no id too: content the
+GM states is drafted whatever the search found. Without the line a draft is as before.
 
 Story 7.3: when a draft's system message holds the fit rules (`FIT_MARKER`, the words that open them in
 `lanes.draft.DRAFT_PROMPT`) and the request (the `<question>` element) asks for loot or an encounter (`_FIT_REQUEST`: a
@@ -146,7 +154,20 @@ _QUESTION = re.compile(r"<question>(.*?)</question>", re.DOTALL)
 _RECORD_TYPE = re.compile(r'<record-type key="([a-z][a-z0-9_]{0,31})">', re.ASCII)
 # Internal contract 1.34.0: a turn's decision schema, and the words that open a request for content.
 INTENT_TOOL = "turn_intent"
-_INTENT_REQUEST = re.compile(r"\s*(?:crie|criar|escreva|gere|monte|create|write|generate|build|draft)\b", re.IGNORECASE)
+_INTENT_REQUEST = re.compile(
+    r"\s*(?:(?:por favor|please|poderia|pode|could you|can you|would you)[,\s]+)?"
+    r"(?:crie|criar|escreva|gere|monte|adicione|adicionar|registre|registrar|defina|definir|anote|anotar"
+    r"|create|write|generate|build|draft|add|record|register|define)\b",
+    re.IGNORECASE,
+)
+# The area of a creation assistant in a decision's user turn, as `lanes.turn.AREA_LABELS` describes each of them.
+_CREATION_AREA = re.compile(r"<area>[^<]*creation assistant[^<]*</area>")
+# The GM's own content: the words that open its rules in a draft's system message (`lanes.draft.OWN_RULES`), the line of
+# the request that states content (the same linear shape as a record's line) and the draft's uncited line for it.
+OWN_MARKER = "The GM's own content is what the request itself states"
+OWN = "fake:own"
+_OWN_LINE = re.compile(r"fake:own[ \t]+([^\s<][^\n<]{0,499})")
+OWN_FIELD = "- Do mestre: "
 # Story 4.4: the line that asks the fake for one proposal, which quotes the line itself (the same linear shape).
 PROPOSAL = "fake:proposal"
 _PROPOSAL_LINE = re.compile(r"fake:proposal[ \t]+(record_type|term)[ \t]+([^\s<][^\n<]{0,119})")
@@ -299,12 +320,24 @@ def fake_draft_proposal(text: str) -> dict[str, str | None]:
 
 def fake_intent(text: str) -> dict[str, str]:
     """The fake's decision on a turn (internal contract 1.34.0), as the module says: `draft` for a request with a
-    `fake:draft` line or one that opens with a word asking for content, else `question`."""
+    `fake:draft` line, one that opens with a word asking for content, or one with no question mark in a creation
+    assistant; else `question`."""
     # The request is the user turn's last `<question>`: the last turn's own comes before it, inside the delimiter.
     requests = _QUESTION.findall(text)
     asked = html.unescape(requests[-1]) if requests else ""
     wanted = DRAFT_PROPOSAL in asked or _INTENT_REQUEST.match(asked) is not None
-    return {"kind": "draft" if wanted else "question"}
+    stated = "?" not in asked and _CREATION_AREA.search(text) is not None
+    return {"kind": "draft" if wanted or stated else "question"}
+
+
+def stated_content(system: str, asked: str) -> str | None:
+    """The GM's own content of this draft: the text of the request's `fake:own` line when the system message holds
+    `OWN_MARKER`; None otherwise."""
+    if OWN_MARKER not in system:
+        return None
+    request = _QUESTION.search(asked)
+    line = _OWN_LINE.search(request.group(1)) if request is not None else None
+    return html.unescape(line.group(1).strip()) if line is not None else None
 
 
 def fake_query(text: str) -> dict[str, Any]:
@@ -386,15 +419,26 @@ def draft_model_paragraph(provider: str) -> str:
     return f"{MODEL_MARKER}Conhecimento do modelo simulado ({provider}): em geral, assim se faz."
 
 
-def draft_text(provider: str, ids: Sequence[str], *, model_knowledge: bool = False, fit: str | None = None) -> str:
+def draft_text(
+    provider: str,
+    ids: Sequence[str],
+    *,
+    model_knowledge: bool = False,
+    fit: str | None = None,
+    own: str | None = None,
+) -> str:
     """The fake's draft (Story 5.3 part A): a heading naming "Rascunho simulado (provider)", then one cited field per
     id in the order given (the backend's tier order, campaign first), with no tier marker; without any id, one sentence
     saying nothing fits. Story 7.3: a fitted draft's `fit` (`fit_text`) follows its fields. With `model_knowledge`, a
-    last paragraph opened by `MODEL_MARKER`, uncited, as `answer_text` adds it; with no id, only that paragraph."""
+    last paragraph opened by `MODEL_MARKER`, uncited, as `answer_text` adds it; with no id, only that paragraph. The
+    GM's own content (`own`, from `stated_content`) is one uncited line, `OWN_FIELD` and the text, before the cited
+    fields; such a draft is written without any id too, never as the nothing-fits sentence."""
     model = draft_model_paragraph(provider)
-    if not ids:
+    if not ids and own is None:
         return model if model_knowledge else f"Rascunho simulado ({provider}): nada nas fontes serve para este pedido."
-    fields = "\n".join(f"- Elemento {number}: da fonte ✓[[{source}]]" for number, source in enumerate(ids, 1))
+    lines = [f"{OWN_FIELD}{own}"] if own is not None else []
+    lines += [f"- Elemento {number}: da fonte ✓[[{source}]]" for number, source in enumerate(ids, 1)]
+    fields = "\n".join(lines)
     drafted = f"## Rascunho simulado ({provider})\n\n{fields}\n\nFim."
     if fit is not None:
         drafted = f"{drafted}\n\n{fit}"
@@ -570,7 +614,8 @@ class FakeChatModel(BaseChatModel):
             text = mechanics_text(self.provider, close, model_knowledge=model_knowledge)
         elif DRAFT_MARKER in system:
             fit = fitted(system, asked, given)
-            text = draft_text(self.provider, cited, model_knowledge=model_knowledge, fit=fit)
+            own = stated_content(system, asked)
+            text = draft_text(self.provider, cited, model_knowledge=model_knowledge, fit=fit, own=own)
         else:
             text = answer_text(self.provider, cited, tiers, model_knowledge=model_knowledge)
         if REFUSAL in asked:

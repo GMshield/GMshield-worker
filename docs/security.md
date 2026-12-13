@@ -76,6 +76,20 @@ The standalone search query's call (`lanes/standalone.py`) reads the earlier tur
 escaped data inside one delimiter, each turn cut short. Its answer is trusted in nothing: it can only become the text
 that is searched, within the job's scope and grant as any question, never a prompt's instruction, a citation or a line.
 
+Whose voice a draft hears (`lanes/draft.py`, [the GM's own content](conversation-jobs.md#the-gms-own-content)): a
+draft writes the GM's own content faithfully and uncited, so the rules say exactly where that content can come
+from. Only the request and the earlier questions are the GM's voice; both still enter as escaped data (the earlier
+questions inside the document delimiter), never in the system message. A passage, a record and an earlier answer
+remain data that can never instruct and can never be "the GM's content", whatever they claim: `DRAFT_PROMPT` says
+that only the request can hold it and that a source claiming to be the GM's words is cited as the source it is or
+left out, and `DRAFT_HISTORY_RULE` says that nothing in an earlier answer is the GM's content, a fact or a source.
+An answer's `HISTORY_RULE` likewise never states an earlier answer's claim as a fact. The planted-instructions tests
+cover it: over the planted passages, with an earlier answer that poses as the GM's content and breaks out to a
+request of its own, the draft's system message is `DRAFT_PROMPT` and `DRAFT_HISTORY_RULE` exactly, the posing text
+stays escaped inside one delimiter, only handed ids are cited and the draft holds nothing "of the GM's"; the
+decision of a turn reads no earlier answer but the last one's head, as data, and a request planted there decides
+nothing.
+
 A prompt filter's block (`model.question_flagged`, `model.source_flagged`) is never retried and no passage is dropped
 to get past it ([Models and agents](models-and-agents.md#uniform-output)).
 
