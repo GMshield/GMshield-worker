@@ -6,9 +6,12 @@ finds some of its parts only. The call that decides a turn's kind (`lanes.turn`)
 
 - `names`: the names of the game elements the request is about, as a book in the other language prints them. They are
   added in brackets after the text that is searched (`with_names`), for a question and for a draft;
-- `searches`: for a draft only, one short query for each part of the content a library holds in a place of its own (a
-  character's class, species and background; each creature of an encounter). Each is one more search, whose passages
-  join the draft's own (`lanes.draft.DraftJob.sources`).
+- `searches`: for a draft only, one short query for each part of the content a library holds in a place of its own
+  (what a character is made of in the game at hand; each creature of an encounter). Each is one more search, whose
+  passages join the draft's own (`lanes.draft.DraftJob.sources`). The library may hold any game, so the prompt names no
+  game's parts: it used to list one game's, and every character was searched as if it belonged to that game;
+- `readsRoll`: whether the request asks for a roll whose result is read in a table, a list of outcomes or a count of
+  successes. The dice are then rolled before the answer is written (`dice.Tray`), so it can name the entry.
 
 A name is also searched alone (`name_passes`): in a long question the entry of the thing it names may rank below
 passages that only share its other words (QA of 2026-12-13: "Adult Red Dragon" alone finds the stat block that the
@@ -39,7 +42,7 @@ from gmshield_worker.retrieval.keywords import flat
 # The most names and queries a plan keeps, and the longest of each, in code points.
 NAMES_MAX = 6
 NAME_LENGTH = 80
-SEARCHES_MAX = 9
+SEARCHES_MAX = 11
 SEARCH_LENGTH = 200
 # The most names searched alone, the plan's first ones: each is one more search while the GM waits.
 NAME_PASSES = 3
@@ -55,6 +58,8 @@ class SearchPlan:
 
     names: tuple[str, ...] = field(default=(), repr=False)
     searches: tuple[str, ...] = field(default=(), repr=False)
+    # Whether the request asks for a roll that is read in a table or a list of outcomes (`dice.Tray`).
+    reads_roll: bool = False
 
 
 NO_PLAN = SearchPlan()
@@ -82,6 +87,7 @@ def checked_plan(parsed: object, *, searches: bool) -> SearchPlan:
     return SearchPlan(
         names=_entries(parsed.get("names"), NAMES_MAX, NAME_LENGTH),
         searches=_entries(parsed.get("searches"), SEARCHES_MAX, SEARCH_LENGTH) if searches else (),
+        reads_roll=parsed.get("readsRoll") is True,
     )
 
 

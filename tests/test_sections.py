@@ -423,7 +423,7 @@ def test_a_creatures_whole_statistics_are_asked_of_a_draft_without_requiring_any
     prompt = draft.DRAFT_PROMPT
     assert prompt.count("When the request is for a creature") == 1
     assert "carry over every statistic the sources give that creature" in prompt
-    assert "where the game system has them" in prompt
+    assert "whatever this game calls them" in prompt
     assert "When the request is for a creature" not in answer.SYSTEM_PROMPT
 
 

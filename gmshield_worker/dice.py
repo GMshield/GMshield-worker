@@ -14,6 +14,11 @@ dice, `4d6kh3` or `2d20kl1` (`k` alone keeps the highest), from one of them to a
 `SUMMED_DICE` dice where the dice roller stops at `MAX_DICE`, and past that number it shows the total alone, since a
 list of hundreds of dice is read by nobody; then no dice may be left out, which only such a list would show.
 Each die comes from the system's secure random source, with no bias.
+
+A roll read in a table is the exception to "the model never sees a result": to name the entry that came up, it must.
+For such a request alone (`lanes.plan.SearchPlan.reads_roll`) a `Tray` is rolled before the answer is written and shown
+to the model, and the markers of that answer take their dice from it, in order: what the GM reads is still this code's
+roll, whatever the model writes beside it.
 """
 
 from __future__ import annotations
@@ -28,6 +33,9 @@ MIN_SIDES = 2
 MAX_SIDES = 1000
 MAX_DICE = 100
 SUMMED_DICE = 1000
+# A tray's kinds of dice, and how many of each it holds.
+TRAY_SIDES = (3, 4, 6, 8, 10, 12, 20, 100)
+TRAY_DICE = 20
 MAX_NUMBER = 1000
 MAX_TOTAL = 1_000_000_000
 
@@ -150,3 +158,21 @@ def rolled(text: str, draw: Draw = secrets.randbelow) -> str | None:
         alone = formula == name and name.startswith("1d")
         return f"{formula} = {total}" if alone else f"{formula} ({results}) = {total}"
     return f"{formula} ({' · '.join(f'{name}: {results}' for name, results in groups)}) = {total}"
+
+
+class Tray:
+    """Dice rolled before an answer is written: `TRAY_DICE` of each of `TRAY_SIDES`. `draw` hands them over in order,
+    as a `Draw` for `rolled`; a kind it does not hold, or one that ran out, is rolled then."""
+
+    def __init__(self, draw: Draw = secrets.randbelow) -> None:
+        self._draw = draw
+        self.dice = {sides: tuple(draw(sides) + 1 for _ in range(TRAY_DICE)) for sides in TRAY_SIDES}
+        self._left = {sides: iter(values) for sides, values in self.dice.items()}
+
+    def draw(self, sides: int) -> int:
+        value = next(self._left.get(sides, iter(())), None)
+        return self._draw(sides) if value is None else value - 1
+
+    def rolled(self, text: str) -> str | None:
+        """The roll of a formula (`rolled`) with this tray's next dice."""
+        return rolled(text, self.draw)

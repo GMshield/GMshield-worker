@@ -68,7 +68,8 @@ class _TooLong(Exception):
 
 
 def embedding_input(title: str, text: str) -> str:
-    """embeddinggemma's document prompt: the section title in its title slot ("none" without one)."""
+    """embeddinggemma's document prompt: the section path or the record's name in its title slot ("none" without
+    one)."""
     return f"title: {title or 'none'} | text: {text}"
 
 
