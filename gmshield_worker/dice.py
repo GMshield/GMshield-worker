@@ -10,7 +10,9 @@ terms joined by `+` or `-`, each a product of factors joined by `*`; a factor is
 without leading zeros; white space only at either end and around a sign. S runs from 2 to 1000, N from 1 to 100 with at
 most 100 dice in all, a number from 0 to 1000, the largest total to `MAX_TOTAL`, and at least one dice group is needed.
 One thing is this module's alone, since a chat has no other way to say it: a group may keep only its highest or lowest
-dice, `4d6kh3` or `2d20kl1` (`k` alone keeps the highest), from one of them to all.
+dice, `4d6kh3` or `2d20kl1` (`k` alone keeps the highest), from one of them to all. And one more: `rolled` takes up to
+`SUMMED_DICE` dice where the dice roller stops at `MAX_DICE`, and past that number it shows the total alone, since a
+list of hundreds of dice is read by nobody; then no dice may be left out, which only such a list would show.
 Each die comes from the system's secure random source, with no bias.
 """
 
@@ -19,12 +21,13 @@ from __future__ import annotations
 import math
 import re
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 MIN_SIDES = 2
 MAX_SIDES = 1000
 MAX_DICE = 100
+SUMMED_DICE = 1000
 MAX_NUMBER = 1000
 MAX_TOTAL = 1_000_000_000
 
@@ -33,7 +36,7 @@ _SPACE = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufe
 _AROUND_SIGN = re.compile(rf"[{_SPACE}]*([+*-])[{_SPACE}]*")
 _ENDS = re.compile(rf"^[{_SPACE}]+|[{_SPACE}]+$")
 _FACTOR = re.compile(
-    r"(?:([1-9][0-9]{0,2})?d([1-9][0-9]{0,3})(?:k([hl]?)([1-9][0-9]{0,2}))?|(0|[1-9][0-9]{0,3}))", re.ASCII
+    r"(?:([1-9][0-9]{0,3})?d([1-9][0-9]{0,3})(?:k([hl]?)([1-9][0-9]{0,2}))?|(0|[1-9][0-9]{0,3}))", re.ASCII
 )
 _LOWER = str.maketrans("DKHL", "dkhl")
 
@@ -73,7 +76,7 @@ class Term:
     factors: tuple[Factor, ...]
 
 
-def _factor(text: str) -> Factor | None:
+def _factor(text: str, most: int) -> Factor | None:
     read = _FACTOR.fullmatch(text)
     if read is None:
         return None
@@ -82,25 +85,29 @@ def _factor(text: str) -> Factor | None:
         return Factor(int(number)) if int(number) <= MAX_NUMBER else None
     dice = int(count or 1)
     group = Factor(dice, int(sides), int(keep or dice), which == "l")
-    fits = dice <= MAX_DICE and MIN_SIDES <= group.sides <= MAX_SIDES and group.keep <= dice
+    fits = dice <= most and MIN_SIDES <= group.sides <= MAX_SIDES and group.keep <= dice
     return group if fits else None
 
 
-def parse(text: str) -> tuple[Term, ...] | None:
-    """The terms of a formula, or None for a text that is none (see the module)."""
+def _dice(terms: Iterable[Term]) -> int:
+    """How many dice the terms roll."""
+    return sum(one.count for term in terms for one in term.factors if one.sides)
+
+
+def parse(text: str, most_dice: int = MAX_DICE) -> tuple[Term, ...] | None:
+    """The terms of a formula of at most `most_dice` dice, or None for a text that is none (see the module)."""
     joined = _AROUND_SIGN.sub(r"\1", _ENDS.sub("", text)).translate(_LOWER)
     # The signs between the terms, kept as pieces of their own: term, sign, term, sign, ...
     pieces = ["+", *re.split(r"([+-])", joined)]
     terms: list[Term] = []
     for sign, body in zip(pieces[::2], pieces[1::2], strict=True):
-        factors = [_factor(one) for one in body.split("*")]
+        factors = [_factor(one, most_dice) for one in body.split("*")]
         known = tuple(one for one in factors if one is not None)
         if len(known) != len(factors):
             return None
         terms.append(Term(-1 if sign == "-" else 1, known))
-    dice = sum(one.count for term in terms for one in term.factors if one.sides)
     most = sum(math.prod(one.most for one in term.factors) for term in terms)
-    return tuple(terms) if 1 <= dice <= MAX_DICE and most <= MAX_TOTAL else None
+    return tuple(terms) if 1 <= _dice(terms) <= most_dice and most <= MAX_TOTAL else None
 
 
 def normalised(terms: tuple[Term, ...]) -> str:
@@ -113,10 +120,13 @@ def normalised(terms: tuple[Term, ...]) -> str:
 def rolled(text: str, draw: Draw = secrets.randbelow) -> str | None:
     """The roll of a formula as the GM reads it, in no language: the formula, each die and the total, "2d6+3 (4, 5) =
     12"; each group named when there are several, "1d8+2d6 (1d8: 5 · 2d6: 3, 4) = 12"; "1d20 = 13" for one die alone. A
-    group that keeps some of its dice shows them after an arrow, "4d6 (3, 2, 2, 5 → 3, 2, 5) = 10". None for a text that
-    is no formula: nothing is rolled for it."""
-    terms = parse(text)
+    group that keeps some of its dice shows them after an arrow, "4d6 (3, 2, 2, 5 → 3, 2, 5) = 10". Past `MAX_DICE` dice
+    the total stands alone, "500d6 = 1771". None for a text that is no formula: nothing is rolled for it."""
+    terms = parse(text, SUMMED_DICE)
     if terms is None:
+        return None
+    summed = _dice(terms) > MAX_DICE
+    if summed and any(one.sides and one.keep < one.count for term in terms for one in term.factors):
         return None
     groups: list[tuple[str, str]] = []
     total = 0
@@ -133,6 +143,8 @@ def rolled(text: str, draw: Draw = secrets.randbelow) -> str | None:
             product *= sum(kept)
         total += product
     formula = normalised(terms)
+    if summed:
+        return f"{formula} = {total}"
     if len(groups) == 1:
         ((name, results),) = groups
         alone = formula == name and name.startswith("1d")

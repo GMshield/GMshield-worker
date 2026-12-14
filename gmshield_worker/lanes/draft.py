@@ -65,7 +65,7 @@ passages into the draft's, deduplicated, under the same scope and grant; a faile
 guidance pass leaves the draft the sources found before it (`GUIDANCE_UNAVAILABLE`). An answer searches as before.
 
 The search plan (no contract change, `lanes.plan`): a draft a turn was decided to be (`lanes.turn`) also comes with up
-to seven short queries, one for each part of the content a book describes in a place of its own (a character's class,
+to nine short queries, one for each part of the content a book describes in a place of its own (a character's class,
 species and background; each creature of an encounter). `DraftJob.sources` gives each its own pass, after the guidance
 ones, with the whole sections of what it finds, and looks past the first passages of each for more of what the plan
 names (`PLANNED_PASSAGES`); then each name no query holds is searched alone. A draft claimed as `content.draft` has no
@@ -168,6 +168,10 @@ DRAFT_PROMPT = (
     "leaves to the system). After each element drawn from a passage, write [[<passage "
     "id>]] with that passage's id, and after each element drawn from a record, write [[<record id>]] with that "
     "record's id; write a source's marker only after what that very passage or record says. "
+    # A table of DCs and damage was in the message, and the draft left both to the GM (QA of 2026-12-14).
+    "When a source of the user's message gives the numbers or a table of examples for something the draft holds (a "
+    "difficulty, a damage, a duration, an amount), write them in the draft, each example with its numbers: never leave "
+    "them out without a word, and never say that the GM must set or add what a source of the message gives. "
     # A creature's whole statistics, whatever the game system: the model used to keep the parts the request named.
     "When the request is for a creature, or adapts one, carry over every statistic the sources give that creature "
     "(such as its armor class, hit points, speed, ability scores, traits and actions, where the game system has them), "
@@ -182,8 +186,12 @@ DRAFT_PROMPT = (
     "that the sources offer, when they offer one, arranged as they suggest for the class, and say in one line that the "
     "GM may change it. When it asks to roll them, roll each with the method the sources give, and leave to the GM what "
     "depends on the results. Close the sheet with one line that names the parts still to fill in ('Falta preencher: "
-    "...' in Portuguese, 'Still to fill in: ...' in English), when there are any; it only names them, and says nothing "
-    "about the sources. "
+    "...' in Portuguese, 'Still to fill in: ...' in English), when there are any: only what is the GM's or the "
+    "player's to choose, and what depends on rolls whose result you do not see. Before you write it, look in the "
+    "sources for each part it would name, and write in the sheet instead what they let you work out: the armor class "
+    "from the armor and the shield on the sheet, the damage of each weapon on it, the bonus of each proficient skill, "
+    "what the background's feat and each feature do, and what they change in the numbers above. It only names those "
+    "parts, and says nothing about the sources. "
     # An empty field or a "not informed" reads as a fact about the book (QA of 2026-12-13).
     "The user's message holds only what a search of the library found, not the whole library: never write that the "
     "sources, a book or the library do not have, inform, mention or provide something. Leave out each field you have "
@@ -219,9 +227,11 @@ DRAFT_PROMPT = (
     "the sources tie items to the level of the characters instead (a rarity for a level, for example), to the party's "
     "level, and never an item above what they give. When the request asks for magic items and the sources give both "
     "such a rule and items that fit it, choose among those items, each with its source's marker. Keep the "
-    "amounts the sources' treasure rule gives for that creature or that party (how many items, how many coins or "
-    "valuables), and when it gives none, say in one line that the amounts are for the GM to set. Encounter: give every "
+    "amounts the sources' treasure rule gives for that creature or that party (how many items of each rarity, how many "
+    "coins or valuables), name each item with its rarity instead of leaving the choice to the GM, and when it "
+    "gives none, say in one line that the amounts are for the GM to set. Encounter: give every "
     "kind of creature in it the statistics of its own entry in the sources, the last kind as whole as the first, and "
+    "when the request asks for a creature and its allies, make the allies creatures of other kinds that suit it; "
     "follow what the sources advise on the number of creatures and on weak ones, preferring a few creatures that suit "
     "the party to a crowd that only fills the amount. State its "
     "difficulty for the GM's party with the system's own difficulty "
@@ -393,8 +403,9 @@ class DraftJob(AnswerJob):
     def sources(self, job: ClaimedJob, checked: search.QuestionInput, log: TraceLog) -> search.Sources:
         """Story 7.3: the sources of the request's own search, then one more pass (`further`) for each of
         `GUIDANCE_QUERIES`, for each query of the turn's search plan (`lanes.plan`, its passages with their whole
-        sections) and for each of its first names that no planned query holds (`lanes.plan.name_passes`), merged into
-        them under the same scope and grant. They only sharpen a draft: one that fails leaves the sources found before
+        sections) and for each of its first names that no planned query holds (`lanes.plan.name_passes`), and last for
+        each title that what they found points to (`pointed_sources`: a background's feat), merged into them under the
+        same scope and grant. They only sharpen a draft: one that fails leaves the sources found before
         it, and no planned pass starts past `PLANNED_SECONDS`."""
         found = self.first_sources(job, checked, log)
         names = self.plan.names
@@ -408,7 +419,8 @@ class DraftJob(AnswerJob):
             *(Pass(query, deeper=deeper) for query in self.plan.searches),
             *(name_pass(name) for name in name_passes(names, self.plan.searches)),
         ]
-        return self.further(job, checked, found, passes, log, seconds=PLANNED_SECONDS)
+        found = self.further(job, checked, found, passes, log, seconds=PLANNED_SECONDS)
+        return self.pointed_sources(job, checked, found, log)
 
     def finished(
         self,
