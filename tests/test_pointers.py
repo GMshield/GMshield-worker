@@ -9,7 +9,7 @@ import pytest
 
 from gmshield_worker.backend.client import JobsApi
 from gmshield_worker.lanes import answer, draft, plan
-from gmshield_worker.lanes.pointers import own_entry, pointed
+from gmshield_worker.lanes.pointers import listed, own_entry, pointed
 from gmshield_worker.log import TraceLog
 from gmshield_worker.retrieval import embedding, search
 from tests.conftest import StandIn
@@ -125,3 +125,75 @@ def test_what_the_searches_found_points_to_is_searched_last(
 
     fixed = list(draft.GUIDANCE_QUERIES) if kind == "draft" else []
     assert tried == [*fixed, "Grapple", "Alert", "Unarmed Strike", "Grappled"]
+
+
+# Three games' tables of steps: a class by level, a guild rank by renown, a circle of magic.
+CLERIC = (
+    "Cleric Features\nLevel | Proficiency Bonus | Class Features | Cantrips\n"
+    "1 | +2 | Spellcasting, Divine Order | 3\n2 | +2 | Channel Divinity | 3\n3 | +2 | Cleric Subclass | 3\n"
+    "4 | +2 | Channel Divinity | 4\n9 | +4 | — | 4"
+)
+RANKS = "Postos\nPosto | Vantagem\n1º | Rede de Informantes\n2º | Passe Livre; Cofre da Guilda\n3º | Voz no Conselho"
+CIRCLES = "1 | Breath of Ash\n2 | Breath of Glass\n3 | Breath of Stars (see “Breaths”)"
+
+
+def test_a_table_of_steps_lists_the_parts_of_a_named_entry_in_any_game() -> None:
+    cleric = passage(CLERIC, "Classes", "Cleric", "Cleric Features")
+    ranks = passage(RANKS, "Facções", "Guilda das Sombras", "Postos")
+    circles = passage(CIRCLES, "Orders", "Ember Order")
+    assert listed([cleric], ["Cleric"], 12) == (
+        ("Cleric", ("Spellcasting", "Divine Order", "Channel Divinity", "Cleric Subclass")),
+    )
+    assert listed([ranks], ["guilda das sombras"], 12) == (
+        ("guilda das sombras", ("Rede de Informantes", "Passe Livre", "Cofre da Guilda", "Voz no Conselho")),
+    )
+    assert listed([cleric, ranks, circles], ["Cleric", "Guilda das Sombras", "Ember Order"], 5) == (
+        ("Cleric", ("Spellcasting", "Divine Order", "Channel Divinity", "Cleric Subclass")),
+        ("Guilda das Sombras", ("Rede de Informantes",)),
+    )
+    # An entry nobody named is not read, and one the turn holds under that name is not asked for again.
+    assert listed([cleric], ["Wizard"], 12) == listed([cleric], [], 12) == ()
+    held = passage("You have learned to cast spells.", "Classes", "Cleric", "Level 1: Spellcasting")
+    other = passage("You can channel divine energy.", "Classes", "Paladin", "Level 3: Channel Divinity")
+    assert listed([cleric, held, other], ["Cleric"], 12) == (
+        ("Cleric", ("Divine Order", "Channel Divinity", "Cleric Subclass")),
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Labels and values, rows that do not rise, too few rows, dice and amounts, prose.
+        "Hit Point Die | D8\nArmor Training | Light armor\nSkills | History",
+        "2 | Second\n1 | First\n3 | Third",
+        "1 | First\n2 | Second",
+        "1 | 2d6\n2 | 10 GP\n3 | +3",
+        "1 | you find nothing\n2 | you find a door\n3 | you find a key",
+        "1 First\n2 Second\n3 Third",
+    ],
+)
+def test_no_other_table_is_one_of_steps(text: str) -> None:
+    assert listed([passage(text, "Classes", "Cleric")], ["Cleric"], 12) == ()
+
+
+def test_a_draft_searches_what_the_table_of_a_named_entry_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    found = [passage(CLERIC, "Classes", "Cleric", "Cleric Features")]
+    asked: list[answer.Pass] = []
+    monkeypatch.setattr(draft.DraftJob, "first_sources", lambda *_args: search.Sources(found))
+
+    def further(_self: Any, _job: Any, _checked: Any, held: Any, passes: Any, _log: Any, *, seconds: float) -> Any:
+        assert seconds > 0
+        asked.extend(passes)
+        return held
+
+    monkeypatch.setattr(draft.DraftJob, "further", further)
+    job: Any = draft.DraftJob.__new__(draft.DraftJob)
+    job.plan = plan.SearchPlan(("Cleric",))
+    none: Any = None
+    job.sources(none, none, none)
+    (one,) = [item for item in asked if item.query.startswith("Cleric: ")]
+    assert one.query == "Cleric: Spellcasting, Divine Order, Channel Divinity, Cleric Subclass"
+    assert one.deeper is not None
+    assert one.deeper.fits(passage("x", "Classes", "Cleric", "Level 2: Channel Divinity"))
+    assert not one.deeper.fits(passage("x", "Classes", "Paladin", "Level 3: Channel Divinity"))
+    assert not one.deeper.fits(passage("x", "Classes", "Cleric", "Level 5: Sear Undead"))

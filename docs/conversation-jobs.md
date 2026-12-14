@@ -495,7 +495,7 @@ the part of the application the GM is in (`questions`, `rules`, `stories`, `char
 `encounters`; an area this worker does not know reads as none). One
 `structured_call` of the claim's model decides what the request is (`INTENT_MAX_TOKENS` 900,
 `INTENT_TIMEOUT_SECONDS` 10; schema `turn_intent`: `kind`, `question` or `draft`, and the
-[search plan](#the-search-plan), `names` and `searches`, and the reply's `language`; system message `INTENT_PROMPT`,
+[search plan](#the-search-plan), `names`, `searches` and `readsRoll`, and the reply's `language`; system message `INTENT_PROMPT`,
 instructions only; the area's description, the GM's requests before the last turn (questions only, each cut to 400
 code points, no answer), the conversation's last turn with the first 600 code points of its answer, and the
 request in the user turn, as data). A call that is refused, truncated, unavailable, invalid or that
@@ -547,9 +547,9 @@ therefore also holds a plan of what to search for (`lanes/plan.py`), with no fur
   (for a request in English, as an English book does too). Those the
   text does not hold yet are added in brackets to what is searched, the question or its standalone query
   (`with_names`), for a question and for a draft. A text the embedder then refuses as too long is searched as written.
-- `searches`: for a draft only, one short query for each part of the content a book describes in a place of its own (a
-  class's basic traits, its features by level, a species, a background, the ways to generate ability scores, each
-  creature of an encounter, the advice on how many creatures it holds). Each is one more
+- `searches`: for a draft only, one short query for each part of the content a book describes in a place of its own (how the
+  game creates a character, the whole entry of each option the request names, what it gives as the character advances,
+  the ways to set the starting attributes, each creature of an encounter, the advice on how many creatures it holds). Each is one more
   `search.find_guidance` pass after the guidance ones, none started past 6 s (`draft.PLANNED_SECONDS`), its passages
   with their whole sections ([whole sections](retrieval.md#different-passages-and-whole-sections), at most 8,000 code
   points added per query). Of each tier it takes the first 4 passages, then, further down the ranking, those in a
@@ -566,9 +566,14 @@ passages that hold the name in their text or their section path, at most 2 per t
 that does not hold the thing adds nothing. An answer starts none past 1.5 s (`NAMES_SECONDS`), a draft none past its
 own limit. One that fails is logged (`answer.names_unavailable`, `draft.guidance_unavailable`) and the answer goes on.
 
+The prompts name no game's own parts. They listed those of one game (class, species, background, feat, weapon
+mastery), because its free rulebook was the one they were tested with (Dalton's question of 2026-12-14), and a library
+may hold any game: they ask for the parts in the words of the request's game, or in plain words when nothing shows it.
+`test_turn.py` fails when a prompt names such a part again.
+
 The plan only steers the search. Nothing of it is written in a prompt, shown to the GM or logged (`turn.decided` has the
 counts `names` and `searches`), so an answer still rests on the passages alone, and the names come from the model
-without opening the closed scope. It is checked and trusted in nothing: at most 6 names of 80 code points and 9 queries
+without opening the closed scope. It is checked and trusted in nothing: at most 6 names of 80 code points and 11 queries
 of 200; an entry that is no text, blank, too long or repeated is left out; a decision that fell back has none. A job of
 kind `question.answer` or `content.draft` has no plan. The fake model answers an empty one, or the parts of a request's
 `fake:names a | b` and `fake:searches a | b` lines.
@@ -588,6 +593,11 @@ draft. No model is involved.
 - **What is searched:** at most 4 titles (`POINTER_PASSES`) of 60 code points, none whose entry or chapter the turn
   already holds. Each brings at most 2 passages of a tier, only of an entry whose own title holds it (`own_entry`),
   with their whole section, under the same scope and grant, none started past `NAMES_SECONDS`.
+- **A table of steps** (`lanes.pointers.listed`, for a draft): rows that open with rising whole numbers, such as what a
+  class or a rank gives at each level, under the entry of a name of the plan. Its cells name parts described in sections
+  of their own, and a sheet that had only the table gave each one as a bare name (QA of 2026-12-14). The titles no
+  passage holds yet, at most 12 (`LISTED_TITLES`), are searched 4 at a time (`LISTED_TOGETHER`) beside the entry's name,
+  and bring only sections of that entry (`answer.listed_pass`).
 - Library text stays data: a title is in no prompt and no line, and can only have another passage of the same scope read.
 - Tests: `tests/test_pointers.py`.
 
@@ -641,8 +651,12 @@ result:
 - **A critical hit.** The model does not see the die, so for an attack with its damage it writes which results are a
   critical hit and rolls the extra dice in advance, when the sources give the rule (2026-12-14: a natural 20 was shown
   with normal damage).
-- **What it does not do.** The model writes before it knows a result, so it cannot say whether an attack hit or which
-  row of a table came up: it gives the number to reach, or the rows with their ranges.
+- **What it does not do.** The model writes before it knows a result, so it cannot say whether an attack hit: it gives
+  the number to reach.
+- **A roll read in a table** is the exception (`readsRoll` of the decision, `SearchPlan.reads_roll`): to name the entry
+  that came up, the model must know the result. For such a request alone the worker rolls a `dice.Tray` before the
+  answer, 20 dice of each usual kind, lists them in the user turn and adds `TRAY_RULE` to the system message. The markers
+  take those dice in order, so what the GM reads is still the worker's roll.
 - **Not silent.** A roll has no source to cite, and an answer with no reference is hidden. When an attempt rolled and its
   input carries `rolls` (internal contract 1.40.0), the worker posts one `tier` event of the word `roll` at offset 0.
   Without that key (an older backend) nothing is posted, and an answer that only rolls is hidden as before. The word is
