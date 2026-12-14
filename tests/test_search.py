@@ -88,11 +88,11 @@ def library() -> Library:
     client = QdrantClient(":memory:")
     passages = store.PassageStore(client)
     passages.ensure_collection()
-    vectors = retrieval_fixtures.RecordedOllama().embedder().embed([(item.title, item.text) for item in PASSAGES])
+    vectors = retrieval_fixtures.RecordedOllama().embedder().embed([(item.section, item.text) for item in PASSAGES])
     points: list[store.Point] = []
     outside: set[str] = set()
     for item, vector in zip(PASSAGES, vectors, strict=True):
-        sparse = keywords.keyword_vector(item.text, KEY)
+        sparse = keywords.keyword_vector(item.keywords, KEY)
         source = SRD if item.srd else PT
         points.append(store.Point(item.passage_id, vector.vector, sparse, OWNER, source, "rulebook", item.page, None))
         for owner, copy_source in ((OTHER_OWNER, source), (OWNER, OUTSIDE)):
@@ -2403,21 +2403,21 @@ def sample_library() -> Library:
     client = QdrantClient(":memory:")
     passages = store.PassageStore(client)
     passages.ensure_collection()
-    vectors = retrieval_fixtures.RecordedOllama().embedder().embed([(item.title, item.text) for item in PASSAGES])
+    vectors = retrieval_fixtures.RecordedOllama().embedder().embed([(item.section, item.text) for item in PASSAGES])
     points: list[store.Point] = []
     outside: set[str] = set()
     for item, vector in zip(PASSAGES, vectors, strict=True):
         if item.srd:
-            sparse = keywords.keyword_vector(item.text, SAMPLE_KEY)
+            sparse = keywords.keyword_vector(item.keywords, SAMPLE_KEY)
             points.append(
                 store.Point(item.passage_id, vector.vector, sparse, SAMPLE_OWNER, SRD, "rulebook", item.page, None)
             )
             copy_id = str(uuid.uuid4())
             outside.add(copy_id)
-            own = keywords.keyword_vector(item.text, KEY)
+            own = keywords.keyword_vector(item.keywords, KEY)
             points.append(store.Point(copy_id, vector.vector, own, OWNER, SRD, "rulebook", item.page, None))
         else:
-            sparse = keywords.keyword_vector(item.text, KEY)
+            sparse = keywords.keyword_vector(item.keywords, KEY)
             points.append(store.Point(item.passage_id, vector.vector, sparse, OWNER, PT, "rulebook", item.page, None))
     passages.upsert(points)
     return Library(Spy(client), outside)

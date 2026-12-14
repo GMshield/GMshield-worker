@@ -213,8 +213,24 @@ def test_a_short_passage_with_the_rare_question_words_outranks_a_long_page_of_co
     assert sparse_ranking(raw_counts, texts, question)[0] == 0
 
 
-def test_the_index_recipe_is_2() -> None:
-    assert INDEX_RECIPE == "2"
+def test_the_index_recipe_is_3() -> None:
+    assert INDEX_RECIPE == "3"
+
+
+@pytest.mark.parametrize(
+    ("path", "line"),
+    [
+        ([], ""),
+        (["Classes", "Cleric", "Level 2: Channel Divinity"], "Classes > Cleric > Level 2: Channel Divinity"),
+        ([" Playbooks ", "", "The\nCutter", "PLAYBOOKS"], "Playbooks > The Cutter"),
+        (["A" * 200, "B" * 100, "C" * 100], "B" * 100 + " > " + "C" * 100),
+        (["A", "B" * 400], "B" * 300),
+    ],
+)
+def test_a_section_line_names_the_whole_path_and_past_its_limit_keeps_the_innermost_titles(
+    path: list[str], line: str
+) -> None:
+    assert indexing.section_line(path) == line
 
 
 # --- embedding
@@ -579,6 +595,7 @@ def offer_change(stand_in: StandIn, count: int, **overrides: Any) -> Indexed:
             "ordinal": 200 + i,
             "page": 3 + i // 10,
             "title": f"Espada Vorpal {i}" if i % 3 else "",
+            "sectionPath": ["Itens Mágicos", f"Espada Vorpal {i}"] if i % 3 else [],
             "text": f"Texto secreto número {i}: a espada vórpal corta.",
         }
         for i in range(count)
@@ -621,6 +638,11 @@ def test_an_index_change_writes_one_point_per_passage_and_reports_its_recipe(
     assert index_result_valid(outcome.result)
     assert stand_in.stated_recipes == [INDEX_RECIPE]
     assert [len(call["input"]) for call in fake.calls] == [4] * 9 + [1]
+    # Each under its whole section path: the last title alone does not say whose part it is.
+    assert [text.split(" | ")[0] for text in fake.calls[0]["input"][:2]] == [
+        "title: none",
+        "title: Itens Mágicos > Espada Vorpal 1",
+    ]
     ids = [item["id"] for item in indexed.passages]
     stored = client.retrieve("passages", ids, with_payload=True, with_vectors=True)
     assert sorted(str(found.id) for found in stored) == sorted(ids)
@@ -637,7 +659,8 @@ def test_an_index_change_writes_one_point_per_passage_and_reports_its_recipe(
         assert isinstance(found.vector, dict)
         sparse = found.vector["sparse"]
         assert isinstance(sparse, models.SparseVector)
-        expected = keywords.keyword_vector(item["text"], KEY)
+        section = " > ".join(item["sectionPath"])
+        expected = keywords.keyword_vector(f"{section}\n{item['text']}" if section else item["text"], KEY)
         assert dict(zip(sparse.indices, sparse.values, strict=True)) == dict(
             zip(expected.indices, expected.values, strict=True)
         )
@@ -711,11 +734,13 @@ def test_an_input_that_is_not_the_backends_fails_without_a_retry(stand_in: Stand
     "body",
     [
         b"not json\n",
-        b'{"id": "x", "ordinal": 0, "page": 1, "title": "", "text": "t"}\n',
-        b'{"id": "0195a3c0-0000-7000-8000-000000000001", "ordinal": 0, "page": 0, "title": "", "text": "t"}\n',
-        b'{"id": "0195a3c0-0000-7000-8000-000000000001", "ordinal": 0, "page": 1, "title": "", "text": ""}\n',
-        b'{"id": "0195a3c0-0000-7000-8000-000000000001", "ordinal": 1, "page": 1, "title": "", "text": "t"}\n'
-        b'{"id": "0195a3c0-0000-7000-8000-000000000002", "ordinal": 1, "page": 1, "title": "", "text": "t"}\n',
+        b'{"id": "x", "ordinal": 0, "page": 1, "sectionPath": [], "text": "t"}\n',
+        b'{"id": "0195a3c0-0000-7000-8000-000000000001", "ordinal": 0, "page": 0, "sectionPath": [], "text": "t"}\n',
+        b'{"id": "0195a3c0-0000-7000-8000-000000000001", "ordinal": 0, "page": 1, "sectionPath": [], "text": ""}\n',
+        b'{"id": "0195a3c0-0000-7000-8000-000000000001", "ordinal": 1, "page": 1, "sectionPath": [], "text": "t"}\n'
+        b'{"id": "0195a3c0-0000-7000-8000-000000000002", "ordinal": 1, "page": 1, "sectionPath": [], "text": "t"}\n',
+        b'{"id": "0195a3c0-0000-7000-8000-000000000001", "ordinal": 0, "page": 1, "title": "", "text": "t"}\n',
+        b'{"id": "0195a3c0-0000-7000-8000-000000000001", "ordinal": 0, "page": 1, "sectionPath": [1], "text": "t"}\n',
         b"\xff\n",
     ],
 )
@@ -727,14 +752,20 @@ def test_passages_that_are_not_the_backends_are_refused(body: bytes) -> None:
 def test_a_passage_holding_unicode_line_breaks_is_one_line() -> None:
     text = "Primeira linha\u2028segunda\u0085terceira\u2029fim\r"
     body = json.dumps(
-        {"id": "0195a3c0-0000-7000-8000-000000000001", "ordinal": 0, "page": 1, "title": "T\u2028x", "text": text},
+        {
+            "id": "0195a3c0-0000-7000-8000-000000000001",
+            "ordinal": 0,
+            "page": 1,
+            "sectionPath": ["T\u2028x"],
+            "text": text,
+        },
         ensure_ascii=False,
     ).encode()
     assert "\u2028".encode() in body
 
     found = indexing.read_passages(body + b"\n")
 
-    assert [(passage.text, passage.title) for passage in found] == [(text, "T\u2028x")]
+    assert [(passage.text, passage.section) for passage in found] == [(text, "T x")]
 
 
 def test_a_cancelled_change_stops_before_its_next_batch(stand_in: StandIn) -> None:
