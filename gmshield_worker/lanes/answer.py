@@ -109,6 +109,7 @@ from gmshield_worker.lanes import standalone
 from gmshield_worker.lanes import summary as summaries
 from gmshield_worker.lanes.batches import BATCH_INTERVAL_SECONDS, MAX_EVENTS, EventBatcher, EventPoster
 from gmshield_worker.lanes.plan import NO_PLAN, SearchPlan, holds, name_passes, with_names
+from gmshield_worker.lanes.pointers import own_entry, pointed
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models import documents
 from gmshield_worker.models.chat import chat_model
@@ -153,6 +154,8 @@ OLDER_ANSWER_MAX = 1200
 # the time after which an answer starts no further one, since the GM waits for the first words.
 NAME_PASSAGES = 2
 NAMES_SECONDS = 1.5
+# The titles that what was found points to ("See also ..."), each searched alone (`lanes.pointers`): the most of them.
+POINTER_PASSES = 4
 # The line of a further search that failed; the answer goes on with the sources it found.
 NAMES_UNAVAILABLE = "answer.names_unavailable"
 # Story 7.1: the label of the party inside the document delimiter, before everything else.
@@ -178,10 +181,12 @@ DICE_RULE = (
     "each die and the total, so write neither the formula nor a result beside it. A formula holds only dice and whole "
     "numbers joined by +, - or *: the dice and the modifier that the sources or the GM give. When only some of the "
     "dice count, write right after them kh and how many of the highest to keep, or kl and how many of the lowest: "
-    "[[roll:4d6kh3]] rolls four dice and adds the best three. One marker rolls at most 100 dice: for more, write "
-    "several markers. You do not see the "
+    "[[roll:4d6kh3]] rolls four dice and adds the best three. One marker rolls at most 1000 dice. You do not see the "
     "result, so never write a number as if it were one, and never say what happened because of it: say what to compare "
-    "it with instead (the number to reach, or the rows of the table with their ranges). Write the marker only when the "
+    "it with instead (the number to reach, or the rows of the table with their ranges). When you roll an attack and "
+    "its damage and the sources give a rule for a critical hit, add a line that says which die results make one and "
+    "what to add then, with the extra dice already rolled in a marker of their own and that rule's source after it. "
+    "Write the marker only when the "
     "request asks for a roll; otherwise write the dice as plain text. A roll that an earlier answer shows was made by "
     "the application: when the request refers to it, use its result and do not roll again. "
 )
@@ -350,6 +355,15 @@ def name_pass(name: str) -> Pass:
     return Pass(name, deeper=search.Deeper(fits, sure=0, most=NAME_PASSAGES))
 
 
+def pointer_pass(title: str) -> Pass:
+    """The search of a title a found passage points to (`lanes.pointers`): only passages of that title's own entry."""
+
+    def fits(item: search.Placed) -> bool:
+        return own_entry(item, title)
+
+    return Pass(title, deeper=search.Deeper(fits, sure=0, most=NAME_PASSAGES))
+
+
 class AnswerRoutes(
     search.PassageReader, search.RecordReader, search.TermResolver, SectionReader, EventPoster, Protocol
 ):
@@ -501,10 +515,19 @@ class AnswerJob:
 
     def sources(self, job: ClaimedJob, checked: search.QuestionInput, log: TraceLog) -> search.Sources:
         """The passages and records handed to the model: those of the question's own search (`first_sources`), then one
-        more pass for each of the plan's first names (`lanes.plan.name_passes`), none started past `NAMES_SECONDS`. A
-        draft has further passes of its own (`lanes.draft.DraftJob.sources`)."""
+        more pass for each of the plan's first names (`lanes.plan.name_passes`), then for each title that what they
+        found points to (`pointed_sources`), none of either started past `NAMES_SECONDS`. A draft has further passes of
+        its own (`lanes.draft.DraftJob.sources`)."""
         found = self.first_sources(job, checked, log)
         passes = [name_pass(name) for name in name_passes(self.plan.names)]
+        found = self.further(job, checked, found, passes, log, seconds=NAMES_SECONDS)
+        return self.pointed_sources(job, checked, found, log)
+
+    def pointed_sources(
+        self, job: ClaimedJob, checked: search.QuestionInput, found: search.Sources, log: TraceLog
+    ) -> search.Sources:
+        """`found` with the entries its passages point to (`lanes.pointers.pointed`), one pass each."""
+        passes = [pointer_pass(title) for title in pointed(found.passages, self.plan.names, POINTER_PASSES)]
         return self.further(job, checked, found, passes, log, seconds=NAMES_SECONDS)
 
     def further(

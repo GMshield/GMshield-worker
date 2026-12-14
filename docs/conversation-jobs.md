@@ -561,10 +561,28 @@ own limit. One that fails is logged (`answer.names_unavailable`, `draft.guidance
 
 The plan only steers the search. Nothing of it is written in a prompt, shown to the GM or logged (`turn.decided` has the
 counts `names` and `searches`), so an answer still rests on the passages alone, and the names come from the model
-without opening the closed scope. It is checked and trusted in nothing: at most 6 names of 80 code points and 7 queries
+without opening the closed scope. It is checked and trusted in nothing: at most 6 names of 80 code points and 9 queries
 of 200; an entry that is no text, blank, too long or repeated is left out; a decision that fell back has none. A job of
 kind `question.answer` or `content.draft` has no plan. The fake model answers an empty one, or the parts of a request's
 `fake:names a | b` and `fake:searches a | b` lines.
+
+### Where a book points to
+
+A book splits what a question asks for and says where the rest is: the entry on grappling ends in "See also “Unarmed
+Strike”", and only that one holds the escape DC; a background says "Feat: Alert (see “Feats”)". Asked the same question
+three times, the app found the second entry once and said "not found" twice (QA of 2026-12-14), because the plan's
+names differ from one call to the next. So once the searches above have ended, `lanes.pointers.pointed` reads the
+passages they found and `AnswerJob.pointed_sources` searches the titles they name, each alone, for an answer and for a
+draft. No model is involved.
+
+- **What is read:** a label's value followed by its chapter (`Feat: Alert (see “Feats”)`), in any passage; then the
+  quoted titles after "see", "see also", "veja", "ver" and the like, only in a passage about a name the plan holds. Of a
+  chapter and its part (`“Playing the Game” (“Exploration”)`), the part.
+- **What is searched:** at most 4 titles (`POINTER_PASSES`) of 60 code points, none whose entry or chapter the turn
+  already holds. Each brings at most 2 passages of a tier, only of an entry whose own title holds it (`own_entry`),
+  with their whole section, under the same scope and grant, none started past `NAMES_SECONDS`.
+- Library text stays data: a title is in no prompt and no line, and can only have another passage of the same scope read.
+- Tests: `tests/test_pointers.py`.
 
 ### What the story assistant may invent
 
@@ -580,7 +598,10 @@ own content and the sources.
 `DRAFT_PROMPT` asks for every part of a sheet that the sources let the model work out: ability scores with their
 modifiers, hit points, armor class, attacks, each skill with its own bonus, and what each feature does. With no scores
 in the request it takes the ready set the sources offer and says the GM may change it; asked to roll them, it rolls each
-by the sources' method. A last line names the parts still to fill in ("Falta preencher" / "Still to fill in").
+by the sources' method. A last line names the parts still to fill in ("Falta preencher" / "Still to fill in"): only what
+is the GM's or the player's to choose and what depends on a roll. The armor table, the weapon table and the text of the
+background's feat are not in the class's chapter, so the plan asks for the two tables and the book's own pointer brings
+the feat: without them the sheets left armor class, weapon damage and the feat's effect open (QA of 2026-12-14).
 
 ### What the search did not find
 
@@ -599,12 +620,17 @@ result:
 - **The marker.** `DICE_RULE` asks for `[[roll:<formula>]]` where a result belongs, only when the request asks for a
   roll. `CitationMarkers(roll=dice.rolled)` replaces it while the text streams: `[[roll:2d6+3]]` becomes
   `2d6+3 (4, 5) = 12`, display text like any other, with no further model call and no tool. A text that is no formula, or one
-  past the limits (more than 100 dice), is shown as it was written: nothing is rolled, and it counts as no roll.
+  past the limits (more than 1,000 dice), is shown as it was written: nothing is rolled, and it counts as no roll.
 - **The rules** (`dice.py`) are the dice roller's: the frontend's `src/dice.ts` defines them, the backend's
   `DiceFormula` copies them, and the same formulas test the three. Each die comes from `secrets.randbelow`.
 - **Dice that do not count** are this module's alone: `4d6kh3` adds the highest three of four dice and `2d20kl1` takes
   the lower of two, shown as `4d6 (3, 2, 2, 5 → 3, 2, 5) = 10`. Without it, "the best three of 4d6" added all four
   (2026-12-14).
+- **Hundreds of dice** are this module's alone too: the dice roller stops at 100 dice, and here 101 to 1,000 are rolled
+  and only their total is shown, `500d6 = 1771`. A formula of that size that leaves dice out is not rolled.
+- **A critical hit.** The model does not see the die, so for an attack with its damage it writes which results are a
+  critical hit and rolls the extra dice in advance, when the sources give the rule (2026-12-14: a natural 20 was shown
+  with normal damage).
 - **What it does not do.** The model writes before it knows a result, so it cannot say whether an attack hit or which
   row of a table came up: it gives the number to reach, or the rows with their ranges.
 - **Not silent.** A roll has no source to cite, and an answer with no reference is hidden. When an attempt rolled and its
