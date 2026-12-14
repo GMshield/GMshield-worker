@@ -201,6 +201,14 @@ class CitationMarkers:
             if records:
                 self._records.add(passage_id.lower())
 
+    def give_named(self, names: Mapping[str, str], *, records: bool = False) -> None:
+        """Sources handed to the model under a name of this answer's own (`lanes.short_ids`): a marker that holds the
+        name cites the id it stands for. With `records` they are records, as in `give`."""
+        for name, source in names.items():
+            self._given.setdefault(name.lower(), source)
+            if records:
+                self._records.add(name.lower())
+
     def give_tiers(self, tiers: Iterable[str]) -> None:
         """The tiers of the passages handed to the model, as the backend labelled them, `MODEL_TIER` when the turn's
         model knowledge is on and `OWN_TIER` when the answer may say what the GM stated earlier: only these may be
