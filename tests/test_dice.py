@@ -1,0 +1,237 @@
+"""Dice in an answer or a draft (`gmshield_worker.dice`): the worker rolls, never the model.
+
+The formulas read and refused are the matrix of the frontend's `test/dice.test.ts` and the backend's
+`DiceFormulaTest`: the three read the same. Then the marker in the stream (`CitationMarkers`), whatever the chunks, and
+a whole answer and a whole draft against the backend's stand-in, with the mark that keeps a roll from being hidden."""
+
+from __future__ import annotations
+
+import re
+import threading
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from langchain_core.messages import AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGenerationChunk
+
+from gmshield_worker import dice
+from gmshield_worker.lanes import answer, draft
+from gmshield_worker.models.fake import FakeChatModel
+from gmshield_worker.models.output import CitationMarkers, TextDelta
+from tests.conftest import StandIn, log_lines
+from tests.test_answer import claimed, ended_line, every_event, handler, run
+from tests.test_draft import claimed as claimed_draft
+from tests.test_search import Library, library
+
+NO_SOURCES: list[dict[str, Any]] = []
+
+
+@pytest.fixture(scope="module")
+def lib() -> Library:
+    return library()
+
+
+@pytest.mark.parametrize(
+    ("text", "normalised"),
+    [
+        ("d20", "1d20"),
+        ("2d6+3", "2d6+3"),
+        ("1d8-2", "1d8-2"),
+        (" 2D6 + 3 ", "2d6+3"),
+        ("1d8+2d6-1", "1d8+2d6-1"),
+        ("100d6", "100d6"),
+        ("1d6+1000", "1d6+1000"),
+        ("1d6+0", "1d6+0"),
+        ("3+1d6", "3+1d6"),
+        ("2d6-1d4", "2d6-1d4"),
+        ("60d6+40d4", "60d6+40d4"),
+        ("1d6+2+3", "1d6+2+3"),
+        ("d2", "1d2"),
+        ("1d1000", "1d1000"),
+        (" 2D12 + 5 + 4d6 + 1d8 + 1d6 ", "2d12+5+4d6+1d8+1d6"),
+        ("2d6*3", "2d6*3"),
+        ("d8*2+3", "1d8*2+3"),
+        ("1d4*1d6", "1d4*1d6"),
+        ("2d6*3*2-1d4*2+5", "2d6*3*2-1d4*2+5"),
+        ("2d6*0", "2d6*0"),
+        ("3*4+1d6", "3*4+1d6"),
+        ("100d1000*1000*10", "100d1000*1000*10"),
+        ("\t2d6\n-\t1 ", "2d6-1"),
+        # JavaScript's white space holds the no-break space and U+FEFF, not U+0085.
+        ("\u00a02d6\ufeff+\u20033\u3000", "2d6+3"),
+    ],
+)
+def test_it_reads_what_the_dice_roller_reads(text: str, normalised: str) -> None:
+    terms = dice.parse(text)
+    assert terms is not None
+    assert dice.normalised(terms) == normalised
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("1d1", "1d0", "1d1001", "1d03", "abc", "", "   ", "60d6+41d4", "101d6", "0d6", "+2d6", "-2d6", "2d6+", "3"),
+        *("3+4", "2d", "d", "2d6++3", "2d6+3d", "2d6*", "*2d6", "2d6**3", "2d6*+3", "2d6*-3", "3*4", "2d6x3"),
+        *("2d6\u00d73", "2d6/2", "(2d6+3)*2", "2d6*1001", "2d6* 1 0", "100d1000*1000*11", "1d6+1000*1000*1000"),
+        *("1d6+1000*1000*500+1000*1000*500", "2d6+1001", "02d6", "2d06", "2d6+03", "1d20d6", "2x6", "1e2d6"),
+        *("2d6 3", "\uff11d6", "1d10 0", "1 2d6", "2d6+1 0", "1 d12", "1d 12", "\t1 d 12\n", "2 d6", "2d 6+3"),
+        "2d6\u0085",
+    ],
+)
+def test_it_refuses_what_the_dice_roller_refuses_and_rolls_nothing_for_it(text: str) -> None:
+    assert dice.parse(text) is None
+    assert dice.rolled(text, lambda _sides: pytest.fail("nothing is drawn")) == text
+
+
+@pytest.mark.parametrize(
+    ("formula", "draws", "shown"),
+    [
+        ("1d20", [13], "1d20 = 13"),
+        ("d20 + 2", [13], "1d20+2 (13) = 15"),
+        ("2d6+3", [4, 5], "2d6+3 (4, 5) = 12"),
+        ("2d6", [4, 5], "2d6 (4, 5) = 9"),
+        ("1d8+2d6", [5, 3, 4], "1d8+2d6 (1d8: 5 · 2d6: 3, 4) = 12"),
+        ("2d6*3-1d4*2+5", [1, 2, 4], "2d6*3-1d4*2+5 (2d6: 1, 2 · 1d4: 4) = 6"),
+        ("1d4-10", [1], "1d4-10 (1) = -9"),
+    ],
+)
+def test_a_roll_shows_its_formula_each_die_and_the_total(formula: str, draws: list[int], shown: str) -> None:
+    left = iter(draws)
+    assert dice.rolled(formula, lambda _sides: next(left) - 1) == shown
+    assert next(left, None) is None
+
+
+def test_each_die_is_drawn_among_its_own_sides_and_gives_every_face() -> None:
+    asked: list[int] = []
+
+    def highest(sides: int) -> int:
+        asked.append(sides)
+        return sides - 1
+
+    assert dice.rolled("2d6+1d20", highest) == "2d6+1d20 (2d6: 6, 6 · 1d20: 20) = 32"
+    assert asked == [6, 6, 20]
+    faces = {int(dice.rolled("1d4").rpartition(" = ")[2]) for _ in range(400)}
+    assert faces == {1, 2, 3, 4}
+
+
+# ---- the marker in the stream
+
+
+def shown(text: str, cuts: tuple[int, ...] = (), **options: Any) -> tuple[str, int]:
+    markers = CitationMarkers(**options)
+    events = []
+    for start, end in zip((0, *cuts), (*cuts, len(text)), strict=True):
+        events += markers.feed(text[start:end])
+    events += markers.flush()
+    said = "".join(event.text for event in events if isinstance(event, TextDelta))
+    assert markers.offset == len(said)
+    return said, markers.rolls
+
+
+def test_the_marker_becomes_its_roll_once_however_the_stream_is_cut() -> None:
+    text = "Goblin 1: [[roll:1d20 + 2]], goblin 2: [[ROLL:1d20]]. [[roll:destreza]] [[roll:]] [[x y]]"
+    expected = "Goblin 1: <1d20 + 2>, goblin 2: <1d20>. <destreza> [[roll:]] [[x y]]"
+    for first in range(len(text) + 1):
+        for second in (first, min(first + 7, len(text))):
+            assert shown(text, (first, second), roll=lambda formula: f"<{formula}>") == (expected, 3)
+
+
+def test_without_a_roll_the_marker_is_text_and_one_that_never_closes_rolls_nothing() -> None:
+    assert shown("a [[roll:1d20]] b") == ("a [[roll:1d20]] b", 0)
+    assert shown("a [[roll:1d20", roll=dice.rolled) == ("a [[roll:1d20", 0)
+
+
+# ---- a whole answer, a whole draft
+
+
+def writing(text: str) -> type[FakeChatModel]:
+    class Writing(FakeChatModel):
+        """Writes `text`, a few characters at a time, and keeps the messages it was given."""
+
+        def _stream(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> Iterator[ChatGenerationChunk]:
+            seen.append(list(messages))
+            for start in range(0, len(text), 5):
+                yield ChatGenerationChunk(message=AIMessageChunk(content=text[start : start + 5]))
+
+    return Writing
+
+
+seen: list[list[BaseMessage]] = []
+
+
+@pytest.mark.parametrize("rolls", [True, None])
+def test_an_answer_that_only_rolls_shows_the_workers_roll_and_is_not_silent_for_a_backend_that_takes_the_word(
+    stand_in: StandIn,
+    lib: Library,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    rolls: bool | None,
+) -> None:
+    seen.clear()
+    model = writing("Iniciativa: [[roll:1d20+2]] [[tier:roll]]")
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    job = claimed(stand_in, "role 1d20+2 de iniciativa", NO_SOURCES)
+    if rolls is not None:
+        job.input["rolls"] = stand_in.jobs[str(job.job_id)].input["rolls"] = rolls
+
+    assert run(stand_in, lib, job).outcome == "done"
+
+    events = every_event(stand_in, job)
+    text = "".join(event["text"] for event in events if event["type"] == "delta")
+    read = re.fullmatch(r"Iniciativa: 1d20\+2 \((\d+)\) = (\d+) ", text)
+    assert read is not None, text
+    assert 1 <= int(read[1]) <= 20
+    assert int(read[2]) == int(read[1]) + 2
+    # One call, with no tool: the model wrote the formula and never saw the result.
+    assert len(seen) == 1
+    tiers = [event for event in events if event["type"] == "tier"]
+    # A backend before 1.40.0 refuses the word, so it is never sent one.
+    assert tiers == ([{"type": "tier", "tier": "roll", "offset": 0}] if rolls else [])
+    assert stand_in.silent(str(job.job_id)) is (not rolls)
+    logged = capsys.readouterr().out
+    assert ended_line(logged)["rolls"] == 1
+    assert read[0].strip() not in logged
+
+
+def test_a_draft_rolls_too_and_an_answer_with_no_roll_has_no_mark(
+    stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(dice, "rolled", lambda formula: f"<{formula}>")
+    model = writing("## Goblin\n\n- Pontos de vida: [[roll:3d6]]")
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    base = handler(stand_in, lib)
+    job = claimed_draft(stand_in, "crie um goblin e role os pontos de vida dele", NO_SOURCES)
+    job.input["rolls"] = stand_in.jobs[str(job.job_id)].input["rolls"] = True
+    drafted = draft.DraftJob(base.api, base.embedder, base.stores, base.keys)(job, threading.Event())
+
+    assert drafted.outcome == "done"
+    events = every_event(stand_in, job)
+    said = "".join(event["text"] for event in events if event["type"] == "delta")
+    assert said == "## Goblin\n\n- Pontos de vida: <3d6>"
+    assert [event["tier"] for event in events if event["type"] == "tier"] == ["roll"]
+
+    plain = claimed(stand_in, "oi", NO_SOURCES)
+    plain.input["rolls"] = stand_in.jobs[str(plain.job_id)].input["rolls"] = True
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: FakeChatModel(provider=choice.provider))
+    assert run(stand_in, lib, plain).outcome == "done"
+    assert not [event for event in every_event(stand_in, plain) if event["type"] == "tier"]
+    ended = [line["rolls"] for line in log_lines(capsys.readouterr().out) if line["event"] == "answer.ended"]
+    assert ended == [1, 0]
+
+
+@pytest.mark.parametrize("prompt", [answer.SYSTEM_PROMPT, draft.DRAFT_PROMPT])
+def test_the_prompts_leave_every_roll_to_the_application(prompt: str) -> None:
+    assert prompt.count(answer.DICE_RULE) == 1
+    for rule in (
+        "You never roll dice and never make up a result: the application rolls for you",
+        "write [[roll:<formula>]] where the result belongs",
+        "never write a number as if it were one",
+        "Write the marker only when the request asks for a roll",
+        "use its result and do not roll again",
+    ):
+        assert rule in answer.DICE_RULE, rule
+    assert prompt.split(answer.DICE_RULE)[1][0].isupper()
+    # The example is a formula that reads.
+    (example,) = re.findall(r"\[\[roll:([^\]<]+)\]\]", answer.DICE_RULE)
+    assert dice.parse(example) is not None

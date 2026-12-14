@@ -10,6 +10,12 @@ finds some of its parts only. The call that decides a turn's kind (`lanes.turn`)
   character's class, species and background; each creature of an encounter). Each is one more search, whose passages
   join the draft's own (`lanes.draft.DraftJob.sources`).
 
+A name is also searched alone (`name_passes`): in a long question the entry of the thing it names may rank below
+passages that only share its other words (QA of 2026-12-13: "Adult Red Dragon" alone finds the stat block that the
+whole question missed). Only passages that hold the name are kept of such a search (`holds`). It runs also when the
+first search found the entry: the room for whole sections may have gone to other passages before it, and the name's own
+search brings the rest of it.
+
 A plan only steers the search. It comes from a model, so nothing of it is ever written in the prompt of the answer or
 of the draft, shown to the GM or logged (counts only): the answer still rests on the passages alone. It is checked
 (`checked_plan`) and trusted in nothing: an entry that is no text, blank, too long or repeated is left out, and so is
@@ -23,11 +29,15 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from gmshield_worker.retrieval.keywords import flat
+
 # The most names and queries a plan keeps, and the longest of each, in code points.
 NAMES_MAX = 6
 NAME_LENGTH = 80
-SEARCHES_MAX = 4
+SEARCHES_MAX = 6
 SEARCH_LENGTH = 200
+# The most names searched alone, the plan's first ones: each is one more search while the GM waits.
+NAME_PASSES = 3
 
 
 @dataclass(frozen=True)
@@ -66,9 +76,24 @@ def checked_plan(parsed: object, *, searches: bool) -> SearchPlan:
     )
 
 
+def holds(text: str, name: str) -> bool:
+    """Whether `text` holds `name` as whole words, case, accents and white space aside: "elfa" does not hold "Elf"."""
+    return re.search(rf"(?<!\w){re.escape(flat(name))}(?!\w)", flat(text)) is not None
+
+
 def with_names(query: str, names: Sequence[str]) -> str:
-    """`query` followed by the names it does not hold yet, in brackets; `query` itself when it holds them all. A name
-    is held only as whole words: "elfa" does not hold "Elf"."""
-    written = query.casefold()
-    missing = [name for name in names if not re.search(rf"(?<!\w){re.escape(name.casefold())}(?!\w)", written)]
+    """`query` followed by the names it does not hold yet, in brackets; `query` itself when it holds them all
+    (`holds`)."""
+    missing = [name for name in names if not holds(query, name)]
     return f"{query} ({', '.join(missing)})" if missing else query
+
+
+def titled(path: Sequence[str], names: Sequence[str]) -> bool:
+    """Whether a passage's section path holds one of `names`: it is a part of that thing's own entry or chapter."""
+    return any(holds(title, name) for title in path for name in names)
+
+
+def name_passes(names: Sequence[str], searches: Sequence[str] = ()) -> tuple[str, ...]:
+    """The names to search alone, the first `NAME_PASSES` that no planned search already holds."""
+    wanted = [name for name in names if not any(holds(search, name) for search in searches)]
+    return tuple(wanted[:NAME_PASSES])

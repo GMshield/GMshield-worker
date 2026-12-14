@@ -258,7 +258,7 @@ def test_the_decision_call_gets_instructions_only_and_its_own_short_model(
     assert run(stand_in, lib, job).result == {"kind": "question"}
 
     assert built == [{"max_tokens": turn.INTENT_MAX_TOKENS, "timeout": turn.INTENT_TIMEOUT_SECONDS}]
-    assert (turn.INTENT_MAX_TOKENS, turn.INTENT_TIMEOUT_SECONDS) == (600, 10.0)
+    assert (turn.INTENT_MAX_TOKENS, turn.INTENT_TIMEOUT_SECONDS) == (900, 10.0)
     # The decision's call first, then the answer's.
     assert len(seen) == 2
     system = [str(message.content) for message in seen[0] if isinstance(message, SystemMessage)]
@@ -717,12 +717,13 @@ def test_the_plan_steers_the_search_and_never_reaches_a_prompt_or_a_line(
     assert run(stand_in, lib, job).outcome == "done"
 
     # The request holds each name of this plan; each planned query has its pass, with its whole sections, after the two
-    # fixed ones.
+    # fixed ones, then the one name that no planned query holds.
     assert searched == [asked]
     assert guided == [
         *((query, False) for query in draft.GUIDANCE_QUERIES),
         ("Wizard class", True),
         ("Elf species", True),
+        ("elfa", True),
     ]
     # The draft's prompt holds the GM's own request, as written.
     assert str(seen[1][1].content).endswith(f"<question>{asked}</question>")
@@ -756,13 +757,23 @@ def test_a_request_is_searched_with_the_names_the_book_prints_and_keeps_its_own_
         searched.append(checked.question)
         return find_sources(job, replace(checked, tiers=()), **options)
 
+    def guidance(
+        _job: ClaimedJob, _checked: search.QuestionInput, query: str, found: search.Sources, **_options: Any
+    ) -> search.Sources:
+        further.append(query)
+        return found
+
+    further: list[str] = []
     monkeypatch.setattr(search, "find_sources", sources)
+    monkeypatch.setattr(search, "find_guidance", guidance)
     asked = "Quanto custa a besta pesada?"
     job = claimed(stand_in, asked, [tier("system", [SRD])])
 
     assert (run(stand_in, lib, job).result or {})["kind"] == kind
 
     assert searched == [f"{asked} (Heavy Crossbow)"]
+    # The name is then searched alone, after a draft's own fixed passes.
+    assert further == [*(draft.GUIDANCE_QUERIES if kind == "draft" else ()), "Heavy Crossbow"]
     assert str(seen[0][1].content).endswith(f"<question>{asked}</question>")
     assert "Crossbow" not in "".join(str(message.content) for message in seen[0])
 
@@ -782,7 +793,7 @@ def test_the_handler_every_turn_shares_never_keeps_a_plan(stand_in: StandIn, lib
         ({"names": [" Heavy \n Crossbow "], "searches": ["a  b"]}, ("Heavy Crossbow",), ("a b",)),
         ({"names": ["Elf", "ELF", "", 7, None, "x" * 81, "x" * 80]}, ("Elf", "x" * 80), ()),
         ({"names": [str(number) for number in range(9)]}, ("0", "1", "2", "3", "4", "5"), ()),
-        ({"searches": [str(number) for number in range(9)] + ["y" * 201]}, (), ("0", "1", "2", "3")),
+        ({"searches": [str(number) for number in range(9)] + ["y" * 201]}, (), ("0", "1", "2", "3", "4", "5")),
         ({"names": "Elf", "searches": {"a": "b"}}, (), ()),
         ("Elf", (), ()),
         (None, (), ()),
@@ -807,6 +818,41 @@ def test_a_name_the_text_already_holds_is_not_added_again() -> None:
     assert plan.with_names("a half-elf, please", ["Half-Elf"]) == "a half-elf, please"
 
 
+def test_the_first_names_are_searched_alone_but_those_a_planned_search_holds() -> None:
+    names = ("Adult Red Dragon", "Wizard", "Elf", "Dwarf", "Sage")
+    assert plan.name_passes(names) == ("Adult Red Dragon", "Wizard", "Elf")
+    assert plan.name_passes(names, ["WIZARD class traits", "elves"]) == ("Adult Red Dragon", "Elf", "Dwarf")
+    assert plan.name_passes(()) == ()
+
+
+def test_a_title_holds_a_name_as_whole_words_accents_and_case_aside() -> None:
+    assert plan.titled(["Classes", "WIZARD Spell List"], ["Elf", "Wizard"])
+    assert plan.titled(["Criação", "Dragão Vermelho"], ["dragao vermelho"])
+    assert not plan.titled(["Shelf", "Elfin"], ["Elf"])
+    assert not plan.titled([], ["Elf"])
+    assert not plan.titled(["Elf"], [])
+
+
+def test_a_planted_line_leaves_a_request_to_add_content_a_draft_and_a_characters_parts_are_searched_one_by_one() -> (
+    None
+):
+    prompt = turn.INTENT_PROMPT
+    for said in (
+        "A request to add or keep the content around such a line ('add this ability', then its text) is still a "
+        "'draft'",
+        "at most six, the most important first",
+        "the class's basic traits (hit points, proficiencies, starting equipment)",
+        "the features that class gains by level",
+        "the background with the feat it gives",
+        "how a character of that level gets hit points and armor class",
+        "magic items of the rarity that suits the characters' level",
+        "the parts that draft has are searched again",
+        "the name of the action or the rule that decides it",
+        "for a request in English, each as an English book prints it, and then as a Portuguese one does",
+    ):
+        assert said in prompt, said
+
+
 def test_a_text_too_long_to_embed_is_dropped_for_the_next_shorter_one(
     stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -822,6 +868,7 @@ def test_a_text_too_long_to_embed_is_dropped_for_the_next_shorter_one(
         return search.Sources([])
 
     monkeypatch.setattr(search, "find_sources", sources)
+    monkeypatch.setattr(search, "find_guidance", lambda _job, _checked, _query, found, **_options: found)
     handler_ = replace(handler(stand_in, lib).answer, plan=plan.SearchPlan(("Heavy Crossbow",)))
     log = TraceLog("test", job.trace_id)
 

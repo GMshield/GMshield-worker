@@ -113,7 +113,11 @@ found, one more `rank_tiers` pass over the same input (the same scope, under the
 of the request, at most `GUIDANCE_LIMIT` passages per tier, no records and no term resolution (the backend resolves the
 turn's own question, never this query). The ids it finds that were not handed already are read in one more call to
 `POST …/passages` and merged into the passages, each tier's after that tier's (`retrieval.guidance_done` carries the
-counts and the added ids). The query is the caller's; nothing here works out what guidance means.
+counts and the added ids). The query is the caller's; nothing here works out what guidance means. A pass may also look
+further down its ranking with a condition (`Deeper`): the first `sure` of a tier are taken as they are, then only those
+that fit, up to `most`. A search for a name takes none on rank alone, so that a library without that thing adds nothing
+(a history book used to fill a monster question's room); a planned search looks past its first ones for more of what
+it is about (a class's features lie far down the list of a search for that class).
 
 Failures (`SearchFailed`): Ollama `retrieval.embedding_unavailable` and Qdrant `retrieval.store_unavailable`, both
 retryable (nothing has been sent yet); a question the model refuses as too long `retrieval.question_too_long`; a refusal
@@ -312,7 +316,8 @@ class QuestionInput:
     to fold); all three absent from an older backend's input, they are None, none and None. A turn is in at most one
     of `history`, `unsummarized` and the summary. `own_content` (contract 1.38.0) is whether the backend takes a
     `tier` event of the word `own` (a part that holds the GM's own content): absent from an older backend's input, it
-    is false, and no such event is ever posted (that backend would refuse the batch). Retrieval reads `question`
+    is false, and no such event is ever posted (that backend would refuse the batch). `rolls` (contract 1.40.0) says
+    the same of the word `roll` (the text holds dice the worker rolled). Retrieval reads `question`
     alone."""
 
     owner: str
@@ -329,6 +334,7 @@ class QuestionInput:
     content: Rule | None = field(default=None, repr=False)
     summary: str | None = field(default=None, repr=False)
     own_content: bool = False
+    rolls: bool = False
     unsummarized: tuple[EarlierTurn, ...] = field(default=(), repr=False)
     summary_through: str | None = field(default=None, repr=False)
 
@@ -381,6 +387,28 @@ class Sources:
 
     passages: list[Handed]
     records: list[HandedRecord] = field(default_factory=list)
+
+
+class Placed(Protocol):
+    """What a condition on a passage may read: its text and the section it is in."""
+
+    @property
+    def text(self) -> str: ...
+
+    @property
+    def section_path(self) -> list[str]: ...
+
+
+@dataclass(frozen=True)
+class Deeper:
+    """How a further pass looks past its first passages: of each tier's `CANDIDATES` ranked ones (a repeated text counts
+    once), the first `sure` are taken, then those `fits` accepts, until `most` are taken. One handed over already
+    fills the place it ranked for; when the pass brings whole sections, the rest of its section comes too, and the
+    sections of those `fits` accepts come before the others' within the budget."""
+
+    fits: Callable[[Placed], bool]
+    sure: int
+    most: int
 
 
 class PassageReader(Protocol):
@@ -547,6 +575,7 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
         raise InputInvalid
     model_knowledge = _switch(raw, "modelKnowledge")
     own_content = _switch(raw, "ownContent")
+    rolls = _switch(raw, "rolls")
     if field != "question" and "history" in raw:
         raise InputInvalid
     if field not in ("query", "content") and "recordType" in raw:
@@ -577,6 +606,7 @@ def question_input(raw: dict[str, Any], *, field: str = "question") -> QuestionI
         unsummarized=_history(raw["unsummarized"], MAX_UNSUMMARIZED) if "unsummarized" in raw else (),
         summary_through=_summary_through(raw.get("summaryThrough")),
         own_content=own_content,
+        rolls=rolls,
     )
 
 
@@ -1231,13 +1261,15 @@ def find_guidance(
     clock: Callable[[], float] = time.monotonic,
     section_reader: sections.SectionReader | None = None,
     sections_budget: float = sections.SECTIONS_BUDGET_SECONDS,
+    deeper: Deeper | None = None,
 ) -> Sources:
     """Story 7.3: `found` with the passages a second pass finds for `query` (`rank_tiers` over the same scope, at most
     `GUIDANCE_LIMIT` per tier, passages only, no term resolution), as the module says: each id not handed already is
     read in one call and placed after the last passage of its tier, the tiers kept in the backend's order; the records
     are unchanged. With a `section_reader` (a query of the turn's search plan, `lanes.plan`: a creature's entry, a
-    class), the passages it adds come with the rest of their sections too, within `GUIDANCE_SECTION_BUDGET`. Raises
-    `SearchFailed` as `find_sources` does."""
+    class), the passages it adds come with the rest of their sections too, within `GUIDANCE_SECTION_BUDGET`. With
+    `deeper`, what it keeps of each tier is that condition's and not the first `GUIDANCE_LIMIT`. Raises `SearchFailed`
+    as `find_sources` does."""
     job_id = str(job.job_id)
     ranked = rank_tiers(
         job,
@@ -1247,7 +1279,7 @@ def find_guidance(
         reader=reader,
         log=log,
         clock=clock,
-        limit=GUIDANCE_LIMIT,
+        limit=GUIDANCE_LIMIT if deeper is None else CANDIDATES,
     )
     have = {item.passage_id for item in found.passages}
     tiers: dict[str, str] = {}
@@ -1256,8 +1288,10 @@ def find_guidance(
             if passage_id not in have:
                 tiers.setdefault(passage_id, ranking.tier)
     added: list[Handed] = []
-    if tiers:
-        read = read_passages(reader, job, list(tiers), tiers)
+    if tiers or deeper is not None:
+        read = read_passages(reader, job, list(tiers), tiers) if tiers else []
+        if deeper is not None:
+            read = _deeper(ranked.tiers, read, found.passages, deeper)
         if section_reader is not None:
             read = sections.whole_sections(
                 section_reader,
@@ -1267,6 +1301,7 @@ def find_guidance(
                 seconds=sections_budget,
                 budget=GUIDANCE_SECTION_BUDGET,
                 held=have,
+                first=[] if deeper is None else [item.passage_id for item in read if deeper.fits(item)],
             )
         # A book in a system twice: a text its tier already hands over adds nothing, this pass's own included.
         texts = {(item.tier, flat(item.text)) for item in found.passages}
@@ -1290,6 +1325,33 @@ def find_guidance(
         **(ranked.timings.spent if ranked.timings is not None else {}),
     )
     return Sources(passages, found.records)
+
+
+def _deeper(
+    ranked: Sequence[TierRanking], read: Sequence[ReadPassage], held: Sequence[Handed], deeper: Deeper
+) -> list[ReadPassage]:
+    """The passages a pass keeps, in rank order, tier by tier, as `Deeper` says: of `read`, and of `held`, those handed
+    over already (the caller adds none twice)."""
+    by_id = {item.passage_id: item for item in read}
+    for one in held:
+        by_id[one.passage_id] = ReadPassage(one.passage_id, one.tier, one.page, one.text, one.section_path)
+    kept: list[ReadPassage] = []
+    for tier in ranked:
+        taken = 0
+        texts: set[str] = set()
+        for passage_id in tier.ids:
+            item = by_id.get(passage_id)
+            if taken == deeper.most:
+                break
+            if item is None or (taken >= deeper.sure and not deeper.fits(item)):
+                continue
+            text = flat(item.text)
+            if text in texts:
+                continue
+            texts.add(text)
+            taken += 1
+            kept.append(item)
+    return kept
 
 
 def _read_handed(
