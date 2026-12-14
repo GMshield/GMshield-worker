@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 from uuid import UUID
+from xml.sax.saxutils import escape
 
 import httpx
 import pytest
@@ -336,15 +337,15 @@ def test_a_hit_on_a_trolls_actions_hands_the_model_its_armor_class_hit_points_an
     stand_in.sections = [[STATS, SKILLS, TRAITS, ACTIONS]]
     seen: list[list[BaseMessage]] = []
     model = recording(seen)
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     job = claimed(stand_in, kind)
 
     run(stand_in, monsters, job)
 
     asked = user_message(seen)
     assert asked.count(STAT_TEXT) == 1
-    # The whole entry, in reading order, each piece under its own id.
-    places = [asked.index(f'<passage id="{name}"') for name in (STATS, SKILLS, TRAITS, ACTIONS)]
+    # The whole entry, in reading order, each piece a block of its own.
+    places = [asked.index(f">{escape(TROLL[name][0])}</passage>") for name in (STATS, SKILLS, TRAITS, ACTIONS)]
     assert places == sorted(places)
     assert asked[places[0] : places[3]].count("<passage ") == 3
     output = capsys.readouterr().out

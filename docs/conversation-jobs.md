@@ -30,8 +30,13 @@ The kind is registered in every mode (`lanes/answer.py`), on the interactive lan
   instruction-like passage no longer blocks an honest question. The documents get Prompt Shields' indirect-attack
   check only when it is enabled in the Azure deployment's content filter (it is optional; the 2026-11-20 probe's
   wrapped calls showed no document annotations).
-  The handed ids go to `CitationMarkers.give`, so only they can be cited. Nothing of the account (owner, token key,
-  grant) is sent.
+  Only the handed sources can be cited. In the prompt each goes by a short id of this attempt (`lanes/short_ids.py`:
+  `p1`, `p2`, … for the passages, `r1`, … for the records, in the order shown), and `CitationMarkers.give_named` turns
+  `[[p1]]` back into the source's own id, so events, lines and stored references hold the real ids. A UUID after every
+  statement took more tokens than the text of a character sheet (1,468 against 1,077 in one of 61 citations, measured
+  on 2026-12-14). Nothing of the account (owner, token key, grant) is sent.
+- An answer may write 4,096 tokens (`models.chat.DEFAULT_MAX_TOKENS`) and a draft 8,192 (`draft.DRAFT_MAX_TOKENS`);
+  past it the attempt fails as `model.truncated`.
 - Every event goes to `lanes/batches.EventBatcher`, whose sender thread posts numbered batches to
   `POST …/claims/{claimId}/events` (`JobsApi.events`, from 1 per claim): the first text delta at once and alone,
   then at most every 100 ms or 32 events; a call's usage rides in the next batch. A 5xx or a transport error is
@@ -548,8 +553,10 @@ therefore also holds a plan of what to search for (`lanes/plan.py`), with no fur
   `search.find_guidance` pass after the guidance ones, none started past 6 s (`draft.PLANNED_SECONDS`), its passages
   with their whole sections ([whole sections](retrieval.md#different-passages-and-whole-sections), at most 8,000 code
   points added per query). Of each tier it takes the first 4 passages, then, further down the ranking, those in a
-  section titled with one of the plan's names, up to 12 (`PLANNED_PASSAGES`): a class's features are a passage each. The whole sections of those so titled come first
-  within the budget, so an unrelated book does not take their room. A
+  section titled with one of the plan's names and the tables the query asks for (`plan.tabled`: at least 3 rows of
+  cells, when the query has the word table or 2 of the column titles), up to 12 (`PLANNED_PASSAGES`): a class's features
+  are a passage each, and a book's weapon table was filed under the title of the rule printed before it. The whole
+  sections of those come first within the budget, so an unrelated book does not take their room. A
   request that changes a draft has the parts of that draft searched again, so that they can be cited again.
 
 A name is also searched alone (`plan.name_passes`, `answer.name_pass`): in a long question the entry of the thing it
@@ -598,8 +605,11 @@ own content and the sources.
 `DRAFT_PROMPT` asks for every part of a sheet that the sources let the model work out: ability scores with their
 modifiers, hit points, armor class, attacks, each skill with its own bonus, and what each feature does. With no scores
 in the request it takes the ready set the sources offer and says the GM may change it; asked to roll them, it rolls each
-by the sources' method. A last line names the parts still to fill in ("Falta preencher" / "Still to fill in"): only what
-is the GM's or the player's to choose and what depends on a roll. The armor table, the weapon table and the text of the
+by the sources' method. Each weapon has its attack bonus, damage and range, with the better ability where its properties
+allow a choice; above the first level every level's gains are applied, an ability score increase once and before the
+numbers that depend on it. A last line names the parts still to fill in ("Falta preencher" / "Still to fill in"): what
+is the GM's or the player's to choose, what depends on a roll, and each weapon left without damage or feature left with
+only its name. With that last part forbidden, sheets hid the gap instead of filling it (QA of 2026-12-14). The armor table, the weapon table and the text of the
 background's feat are not in the class's chapter, so the plan asks for the two tables and the book's own pointer brings
 the feat: without them the sheets left armor class, weapon damage and the feat's effect open (QA of 2026-12-14).
 

@@ -402,7 +402,7 @@ def test_a_follow_up_is_searched_with_its_standalone_query_and_answered_with_the
         return model(provider=choice.provider)
 
     monkeypatch.setattr(standalone, "chat_model", query_model)
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     ollama = retrieval_fixtures.RecordedOllama()
     job = claimed(stand_in, FOLLOW_UP, history=HISTORY, provider=provider)
 
@@ -427,7 +427,7 @@ def test_a_follow_up_is_searched_with_its_standalone_query_and_answered_with_the
     assert f"<earlier-turn><question>{HISTORY[0]['question']}</question>" in user
     assert user.count("<question>") == 2
     assert user.count(STANDALONE) == 1  # inside the GM's own question's directive line only
-    assert all(passage_id in user for passage_id in expected[0])
+    assert all(escape(stand_in.passages[passage_id].text) in user for passage_id in expected[0])
     cited = [event["passageId"] for event in every_event(stand_in, job) if event["type"] == "citation"]
     assert cited == expected[0]
     # Both calls' usage: the query's with the outcome, the answer's with its batches.
@@ -588,7 +588,7 @@ def test_a_follow_up_draft_searches_with_the_query_and_keeps_the_request_for_the
     seen: list[list[BaseMessage]] = []
     model = recording(seen)
     monkeypatch.setattr(standalone, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     monkeypatch.setattr(draft, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     ollama = retrieval_fixtures.RecordedOllama()
     request = f"fake:draft item Mapa das minas\n{FOLLOW_UP}"
@@ -621,7 +621,7 @@ def test_a_turn_decides_on_the_gms_own_request_then_searches_with_the_query_and_
     model = recording(seen)
     for module in (standalone, turn):
         monkeypatch.setattr(module, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     ollama = retrieval_fixtures.RecordedOllama()
     job = claimed(stand_in, FOLLOW_UP, kind=turn.KIND, history=HISTORY, extra={"area": "questions"})
 

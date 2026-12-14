@@ -28,6 +28,7 @@ import time
 from collections.abc import Iterator, Sequence
 from typing import Any
 from uuid import UUID
+from xml.sax.saxutils import escape
 
 import pytest
 from langchain_core.exceptions import ModelConnectionError
@@ -173,7 +174,7 @@ def test_an_answer_reports_no_result_and_makes_no_proposal_call(
     # Story 5.3 part B: only a draft proposes a name and a type; an answer's outcome is unchanged.
     seen: list[list[BaseMessage]] = []
     model = recording(seen)
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     job = claimed(stand_in, ASKED.question, [tier("system", [SRD, PT])])
 
     outcome = run(stand_in, lib, job)
@@ -200,7 +201,7 @@ class LateOutage(FakeChatModel):
 def test_a_late_outage_after_an_accepted_batch_is_model_unavailable_without_a_retry(
     stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: LateOutage(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: LateOutage(provider=choice.provider))
     job = claimed(stand_in, ASKED.question, [tier("system", [SRD, PT])])
 
     outcome = run(stand_in, lib, job)
@@ -237,7 +238,7 @@ def test_a_prompt_filter_block_fails_with_its_code_without_a_retry_and_logs_the_
             raise content_filter_error(flagged)
             yield
 
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: Flagged(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: Flagged(provider=choice.provider))
     job = claimed(stand_in, ASKED.question, [tier("system", [SRD, PT])])
 
     outcome = run(stand_in, lib, job)
@@ -276,7 +277,7 @@ def test_the_system_prompt_holds_no_library_text_and_the_user_turn_no_account_da
             seen.append(list(messages))
             return super()._stream(messages, *args, **kwargs)
 
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: Recording(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: Recording(provider=choice.provider))
     job = claimed(stand_in, ASKED.question, [tier("system", [SRD, PT])])
 
     assert run(stand_in, lib, job) == Outcome.done()
@@ -289,7 +290,10 @@ def test_the_system_prompt_holds_no_library_text_and_the_user_turn_no_account_da
     expected = BY_KEY[ASKED.expected]
     assert expected.text not in answer.SYSTEM_PROMPT
     user = str(human[0].content)
-    assert f'<passage id="{expected.passage_id}" tier="system" section="' in user
+    # A source goes by its short id in the prompt (`lanes.short_ids`), never by its own.
+    assert user.count('<passage id="p1" tier="system" section="') == 1
+    assert f">{escape(expected.text)}</passage>" in user
+    assert expected.passage_id not in user
     assert user.endswith(f"<question>{ASKED.question}</question>")
     for account in (OWNER, base64.b64encode(KEY).decode(), job.grant):
         assert account not in user
@@ -449,7 +453,7 @@ def test_an_answer_with_history_cites_only_handed_ids_and_no_earlier_directive_o
             seen.append(list(messages))
             return super()._stream(messages, *args, **kwargs)
 
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: Recording(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: Recording(provider=choice.provider))
     foreign = "019a0000-0000-7000-8000-00000000f0f0"
     serve_fixtures(stand_in)
     job_input = question_input(ASKED.question, [tier("system", [SRD, PT])])
@@ -530,7 +534,7 @@ def test_an_answer_with_a_party_sends_it_as_data_and_nothing_of_the_account(
             seen.append(list(messages))
             return super()._stream(messages, *args, **kwargs)
 
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: Recording(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: Recording(provider=choice.provider))
     serve_fixtures(stand_in)
     job_input = question_input(ASKED.question, [tier("system", [SRD, PT])])
     job_input["party"] = {"size": 4, "level": 5}
@@ -639,7 +643,9 @@ class UsageThenOutage(FakeChatModel):
 def test_a_usage_only_batch_shows_the_gm_nothing_so_the_answer_may_be_retried(
     stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: UsageThenOutage(provider=choice.provider))
+    monkeypatch.setattr(
+        answer, "chat_model", lambda choice, keys, **_options: UsageThenOutage(provider=choice.provider)
+    )
     job = claimed(stand_in, ASKED.question, [tier("system", [SRD, PT])])
 
     outcome = run(stand_in, lib, job)
@@ -762,7 +768,7 @@ class SlowFake(FakeChatModel):
 def test_a_stop_closes_the_model_stream_posts_the_estimated_usage_and_ends_done(
     stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: SlowFake(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: SlowFake(provider=choice.provider))
     job = claimed(stand_in, ASKED.question, [tier("system", [SRD, PT])])
     stand_in.stop_after = 1
 
@@ -829,7 +835,7 @@ def test_chat_model_is_the_only_builder_the_answer_uses() -> None:
 # ---- Story 3.7: the campaign's version leads
 
 TIERED = [tier("campaign", [PT]), tier("system", [SRD])]
-BLOCK = re.compile(r'<passage id="([0-9a-f-]{36})" tier="([a-z]+)" section=')
+BLOCK = re.compile(r'<passage id="(p[0-9]+)" tier="([a-z]+)" section=[^>]*>(.*?)</passage>', re.DOTALL)
 
 
 def test_each_blocks_tier_is_the_backends_label_of_that_passage_in_tier_order(
@@ -842,14 +848,17 @@ def test_each_blocks_tier_is_the_backends_label_of_that_passage_in_tier_order(
             seen.append(list(messages))
             return super()._stream(messages, *args, **kwargs)
 
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: Recording(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: Recording(provider=choice.provider))
     job = claimed(stand_in, ASKED.question, TIERED)
 
     assert run(stand_in, lib, job) == Outcome.done()
 
     user = str(next(message for message in seen[0] if isinstance(message, HumanMessage)).content)
-    blocks = BLOCK.findall(user)
-    assert len(blocks) == user.count("<passage ")
+    shown = BLOCK.findall(user)
+    assert len(shown) == user.count("<passage ")
+    assert [name for name, _, _ in shown] == [f"p{number}" for number in range(1, len(shown) + 1)]
+    by_text = {escape(item.text): passage_id for passage_id, item in stand_in.passages.items()}
+    blocks = [(by_text[body], block_tier) for _, block_tier, body in shown]
     # The backend (here its stand-in) labels each passage it serves with the tier whose sources hold it.
     served = {
         passage_id: "campaign" if stand_in.passages[passage_id].source == PT else "system" for passage_id, _ in blocks
@@ -914,7 +923,7 @@ def test_the_system_prompt_has_the_model_knowledge_rule_only_when_the_switch_is_
 ) -> None:
     seen: list[list[BaseMessage]] = []
     model = recording(seen)
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     job = claimed(stand_in, ASKED.question, [tier("system", [SRD, PT])], model_knowledge=switch)
 
     assert run(stand_in, lib, job) == Outcome.done()
@@ -976,7 +985,7 @@ def test_with_model_knowledge_off_a_model_marker_the_model_writes_is_removed_and
             yield from super()._stream(messages, *args, **kwargs)
             yield ChatGenerationChunk(message=AIMessageChunk(content="\n\n[[tier:model]]Em geral, 1d10."))
 
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: Disobeying(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: Disobeying(provider=choice.provider))
     for switch in (None, False):
         job = claimed(stand_in, ASKED.question, [tier("system", [SRD, PT])], model_knowledge=switch)
 
@@ -1024,7 +1033,7 @@ def test_an_answer_hands_the_found_records_after_the_passages_and_cites_a_record
             seen.append(list(messages))
             return super()._stream(messages, *args, **kwargs)
 
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: Recording(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: Recording(provider=choice.provider))
     job = claimed(stand_in, SEARCHES["s-fire-damage"].query, [tier("system", [SRD])])
     serve_records(stand_in, with_records)
     fireball = with_records.spells["srd-fireball"]
@@ -1033,10 +1042,12 @@ def test_an_answer_hands_the_found_records_after_the_passages_and_cites_a_record
 
     user = str(next(message for message in seen[0] if isinstance(message, HumanMessage)).content)
     block = (
-        f'<record id="{fireball}" tier="system" type="spell"><name>{BY_KEY["srd-fireball"].title}</name>'
+        f' tier="system" type="spell"><name>{BY_KEY["srd-fireball"].title}</name>'
         '<field name="Fonte">SRD</field></record>'
     )
     assert block in user
+    assert fireball not in user
+    assert re.findall(r'<record id="([^"]+)"', user) == [f"r{n}" for n in range(1, user.count("<record ") + 1)]
     assert user.index("</passage>") < user.index(answer.RECORDS_LABEL) < user.index(block)
     assert user.index(block) < user.index(answer.DOCUMENTS_CLOSE) < user.index("<question>")
     events = every_event(stand_in, job)
@@ -1139,7 +1150,7 @@ def test_with_records_and_no_passage_the_records_are_the_sources_and_the_system_
             seen.append(list(messages))
             return super()._stream(messages, *args, **kwargs)
 
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: Recording(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: Recording(provider=choice.provider))
     lib, ids = campaign_records
     job = claimed(stand_in, SEARCHES["s-fire-damage"].query, [tier("campaign", [CAMPAIGN_RECORDS])])
     serve_campaign_records(stand_in, ids)
@@ -1193,7 +1204,7 @@ def test_an_override_leads_with_the_artifact_marked_as_replacing_the_record_and_
             seen.append(list(messages))
             return super()._stream(messages, *args, **kwargs)
 
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: Recording(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: Recording(provider=choice.provider))
     serve_records(stand_in, with_records)
     fireball = serve_override(stand_in, with_records)
     job = claimed(stand_in, SEARCHES["s-fire-damage"].query, [tier("campaign", [HOUSE]), tier("system", [SRD])])
@@ -1201,9 +1212,15 @@ def test_an_override_leads_with_the_artifact_marked_as_replacing_the_record_and_
     assert run(stand_in, Library(with_records.spy), job) == Outcome.done()
 
     user = str(next(message for message in seen[0] if isinstance(message, HumanMessage)).content)
-    house = f'<record id="{HOUSE}" tier="campaign" type="spell" overrides="{fireball}"><name>Bola de Fogo (casa)</name>'
-    assert house in user
-    assert user.index(house) < user.index(f'<record id="{fireball}" tier="system"')
+    replaced = re.search(
+        r'<record id="r[0-9]+" tier="campaign" type="spell" overrides="(r[0-9]+)"><name>Bola de Fogo \(casa\)</name>',
+        user,
+    )
+    assert replaced is not None
+    title = BY_KEY["srd-fireball"].title
+    original = f'<record id="{replaced.group(1)}" tier="system" type="spell"><name>{title}</name>'
+    assert replaced.start() < user.index(original)
+    assert fireball not in user
     assert user.count("overrides=") == 1
     system = [str(message.content) for message in seen[0] if isinstance(message, SystemMessage)]
     assert system == [answer.SYSTEM_PROMPT]
@@ -1267,7 +1284,7 @@ def test_an_answer_hands_the_records_its_terms_named_first_and_never_their_names
             seen.append(list(messages))
             return super()._stream(messages, *args, **kwargs)
 
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: Recording(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: Recording(provider=choice.provider))
     lib, ids = campaign_records
     job = claimed(stand_in, ASKED.question, [tier("campaign", [CAMPAIGN_RECORDS]), tier("system", [SRD])])
     serve_campaign_records(stand_in, ids)
@@ -1278,7 +1295,8 @@ def test_an_answer_hands_the_records_its_terms_named_first_and_never_their_names
 
     user = str(next(message for message in seen[0] if isinstance(message, HumanMessage)).content)
     # The named record is the first record block, read through the records route with the others.
-    assert user.index(f'<record id="{named}"') == user.index("<record ")
+    title = escape(stand_in.records[named].name)
+    assert user.index(f"<name>{title}</name>") < user.index("</record>")
     # The names themselves are no source: only a record's own block carries its name.
     assert "Língua Flamejante" not in user
     system = [str(message.content) for message in seen[0] if isinstance(message, SystemMessage)]
@@ -1358,7 +1376,7 @@ def test_an_own_marker_is_removed_and_posts_nothing_without_earlier_turns_or_a_b
     history: list[dict[str, str]] | None,
     own_content: bool | None,
 ) -> None:
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: SaysOwn(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: SaysOwn(provider=choice.provider))
     job = claimed(stand_in, "qual é a margem de crítico?", NO_SOURCES, history=history, own_content=own_content)
 
     # Done: the stand-in answers 400 to an `own` word for an input without `ownContent`, so none was posted.
