@@ -126,8 +126,7 @@ question, an earlier answer and the question itself mark nothing; a model that o
 writes the marker on a first question gets it stripped and the turn stays silent; in a draft the marker is always
 stripped, and a nothing-fits sentence stays unmarked whatever the data holds. One exposure is left, stated plainly:
 on a question that has earlier turns, a model that obeys a planted instruction could open a paragraph with the
-marker. That paragraph is then shown as "said by you in this conversation", never as a source, and the turn is not
-hidden; it is the same exposure as any sentence a model writes under a planted instruction.
+marker. That paragraph is then shown as "from this conversation", never as a source, and the turn is not hidden; it is the same exposure as any sentence a model writes under a planted instruction.
 
 A prompt filter's block (`model.question_flagged`, `model.source_flagged`) is never retried and no passage is dropped
 to get past it ([Models and agents](models-and-agents.md#uniform-output)).

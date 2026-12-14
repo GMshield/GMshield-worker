@@ -6,9 +6,10 @@ question or a request for content. The worker decides, then does what the decide
    `retrieval.search.question_input`, which the decided handler runs again; an `area` that is not one of `AREAS` reads
    as none.
 2. One model call says what the request is (`structured_call`, schema `intent_schema()`, title `INTENT_TITLE`, strict:
-   `kind`, `question` or `draft`, and the turn's search plan, `names` and `searches`), with a model built for this call
-   alone (`INTENT_MAX_TOKENS`, `INTENT_TIMEOUT_SECONDS`): the GM waits for the first words meanwhile. The system message
-   is `INTENT_PROMPT`, instructions only. The one user message (`intent_turn`) holds the area's description
+   `kind`, `question` or `draft`, the turn's search plan, `names` and `searches`, and the reply's `language`), with a
+   model built for this call alone (`INTENT_MAX_TOKENS`, `INTENT_TIMEOUT_SECONDS`): the GM waits for the first words
+   meanwhile. The system message is `INTENT_PROMPT`, instructions only. The one user message (`intent_turn`) holds the
+   area's description
    (`AREA_LABELS`, the worker's own words), the GM's requests before the last turn (questions only, each cut to
    `EARLIER_REQUEST_MAX` code points: they show content the GM stated turns ago) and the conversation's last turn (its
    question, and the first `EARLIER_MAX` code points of its answer), each escaped, inside the document delimiter, then
@@ -25,10 +26,13 @@ question or a request for content. The worker decides, then does what the decide
 3. A call that is refused, truncated, unavailable or invalid, that raises, or that answers anything else gives
    `question`: an answer is the kind that writes nothing the GM did not ask to keep. An input that is not the backend's,
    a claim without a model, or a provider this worker cannot call makes no call and is left to the answer's handler,
-   which reports the failure with its own code.
+   which reports the failure with its own code. One exception: a call that a provider's prompt filter blocked
+   (`model.question_flagged`, what pasted content with a planted order gets) is a `draft` when the GM is in a creation
+   assistant and the request has no question mark (`stated_content`).
    The same answer holds the search plan (`lanes.plan`): the names a book in the other language prints for what the
    request is about, and a draft's queries, one per part of the content. Anything wrong with it leaves the decision as
-   it is; a decision that fell back has no plan.
+   it is; a decision that fell back has no plan. It holds the reply's `language` too (`LANGUAGES`), which only picks one
+   of the worker's own sentences for the end of the system message (`lanes.answer.LANGUAGE_RULES`).
 4. `question`: `lanes.answer.AnswerJob` runs the attempt with the plan's names. `draft`: `AreaDraftJob`, a
    `lanes.draft.DraftJob` whose system message ends with the area's rule (`AREA_RULES`: in Criação de Monstros the
    content is a creature unless the request says otherwise, in Criação de Regras a rule), runs it, unchanged otherwise
@@ -42,7 +46,7 @@ question or a request for content. The worker decides, then does what the decide
    (`lanes.standalone`), whose usage follows the decision's, and with the plan's names beside it.
 
 Lines (`turn.decided`) carry ids, the area, the decision, a code, whether the fallback ran, the plan's counts and
-timings, never the request or the plan.
+timings, and the reply's language, never the request or the plan.
 """
 
 from __future__ import annotations
@@ -57,14 +61,14 @@ from xml.sax.saxutils import escape
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from gmshield_worker.backend.client import ClaimedJob, Outcome
-from gmshield_worker.lanes.answer import DOCUMENTS_CLOSE, DOCUMENTS_OPEN, AnswerJob
+from gmshield_worker.lanes.answer import DOCUMENTS_CLOSE, DOCUMENTS_OPEN, LANGUAGE_RULES, AnswerJob
 from gmshield_worker.lanes.draft import AREA_LABEL as PROPOSAL_AREA_LABEL
 from gmshield_worker.lanes.draft import DraftJob
 from gmshield_worker.lanes.plan import NO_PLAN, SearchPlan, checked_plan
 from gmshield_worker.lanes.summary import summary_block
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models.chat import chat_model
-from gmshield_worker.models.output import Usage, new_call_id
+from gmshield_worker.models.output import QUESTION_FLAGGED, Usage, new_call_id
 from gmshield_worker.models.providers import ProviderUnavailable
 from gmshield_worker.models.structured import structured_call
 from gmshield_worker.retrieval import search
@@ -73,6 +77,8 @@ KIND = "conversation.turn"
 UNIT = "worker.turn"
 QUESTION = "question"
 DRAFT = "draft"
+# The languages the decision tells apart: those with a rule of their own (`lanes.answer.LANGUAGE_RULES`), and any other.
+LANGUAGES = (*LANGUAGE_RULES, "other")
 # The structured output's name: the fake model answers it (`models.fake.INTENT_TOOL`).
 INTENT_TITLE = "turn_intent"
 # The decision call's own limits: one word and a short search plan (a cut answer decides nothing, so the limit leaves
@@ -186,17 +192,21 @@ INTENT_PROMPT = (
     "six, the most important first; leave out a name the GM made up, and give an empty list when the request names no "
     "such element. "
     "searches: an empty list for a 'question'. For a 'draft', one short search query for each part of the content that "
-    "a game book describes in a place of its own and that the request does not state itself, at most six, the most "
+    "a game book describes in a place of its own and that the request does not state itself, at most seven, the most "
     "important first. For a character: the class's basic traits (hit points, proficiencies, starting equipment); the "
     "features that class gains by level, up to the level asked for; the species or ancestry and its traits; the "
-    "background with the feat it gives; how a character of that level gets hit points and armor class; the spells of "
-    "that class, when it casts them. For a creature: the whole entry of that creature or of the one it is based on. "
-    "For an encounter: the entry of each creature in it. For loot: the entry of the creature with the gear it carries, "
-    "and, when the request asks for magic items, magic items of the rarity that suits the characters' level. When the "
-    "request changes or continues a draft that the last turn wrote, the parts that draft has are searched again, as if "
-    "they had been asked for now, so that its sources are found again. Write each query as a few words in English "
-    "followed by the same words in the language of the request. "
-    "Give an empty list when the request states the whole content itself."
+    "background with the feat it gives; the ways to generate a new character's ability scores; how a character of "
+    "that level gets hit points and armor class; the spells of that class, when it casts them. For a creature: the "
+    "whole entry of that creature or of the one it is based on. For an encounter: the entry of each creature in it, "
+    "and the advice on how many creatures an encounter holds. For loot: the entry of the creature with the gear it "
+    "carries, and, when the request asks for magic items, magic items of the rarity that suits the characters' "
+    "level. When the request changes or continues a draft that the last turn wrote, the parts that draft has are "
+    "searched again, as if they had been asked for now, so that its sources are found again. Write each query as a "
+    "few words in English followed by the same words in the language of the request. Give an empty list when the "
+    "request states the whole content itself. "
+    "Answer also with language, the language the reply must be written in: the language of the request's own words, "
+    "whatever the language of a name or a quote in it, of the earlier turns or of the library, unless the request asks "
+    "for another. 'pt' is Portuguese, 'en' is English, 'other' is any other language."
 )
 # Internal contract 1.37.0: added after `INTENT_PROMPT` only when the input carries the conversation's summary.
 # Instructions only: the summary comes in the user turn, as data.
@@ -208,16 +218,21 @@ INTENT_SUMMARY_RULE = (
 
 
 def intent_schema() -> dict[str, Any]:
-    """The structured output: `kind`, `question` or `draft`, and the search plan's `names` and `searches`, lists of
-    strings (their limits are `lanes.plan`'s, not the schema's: providers differ on them). Strict: every property
-    required, no other property."""
+    """The structured output: `kind`, `question` or `draft`; the search plan's `names` and `searches`, lists of strings
+    (their limits are `lanes.plan`'s, not the schema's: providers differ on them); and `language`, the reply's, one of
+    `LANGUAGES`. Strict: every property required, no other property."""
     texts = {"type": "array", "items": {"type": "string"}}
     return {
         "title": INTENT_TITLE,
         "description": "Whether the GM's request is a question to answer or content to draft, and what to search for.",
         "type": "object",
-        "properties": {"kind": {"type": "string", "enum": [QUESTION, DRAFT]}, "names": texts, "searches": texts},
-        "required": ["kind", "names", "searches"],
+        "properties": {
+            "kind": {"type": "string", "enum": [QUESTION, DRAFT]},
+            "names": texts,
+            "searches": texts,
+            "language": {"type": "string", "enum": list(LANGUAGES)},
+        },
+        "required": ["kind", "names", "searches", "language"],
         "additionalProperties": False,
     }
 
@@ -279,6 +294,21 @@ def intent_messages(
     return [SystemMessage(system), HumanMessage(intent_turn(area, history, request, summary, older))]
 
 
+def checked_language(parsed: object) -> str:
+    """The reply's language as the model read it, a key of `LANGUAGE_RULES`; "" for another language or anything
+    else."""
+    language = parsed.get("language") if isinstance(parsed, dict) else None
+    return language if isinstance(language, str) and language in LANGUAGE_RULES else ""
+
+
+def stated_content(area: str | None, request: str) -> bool:
+    """Whether a request whose decision a provider's prompt filter blocked is read as content to draft: in a creation
+    assistant, one with no question mark, as the tie rule of `INTENT_PROMPT` says. Pasted content that holds a planted
+    order is blocked there (QA of 2026-12-14), and the GM still wants the content. Nothing gets past the filter: the
+    draft's own call goes through it too."""
+    return area in AREA_RULES and "?" not in request
+
+
 def checked_intent(parsed: object) -> str | None:
     """The model's decision, `question` or `draft`; None for anything else (any other property is ignored)."""
     kind = parsed.get("kind") if isinstance(parsed, dict) else None
@@ -305,12 +335,13 @@ class AreaDraftJob(DraftJob):
 
 @dataclass(frozen=True)
 class Decision:
-    """What a turn was decided to be, with the decision call's usage (none when no call was made) and the search plan
-    (an empty one when the decision fell back)."""
+    """What a turn was decided to be, with the decision call's usage (none when no call was made), the search plan (an
+    empty one when the decision fell back) and the reply's language (`checked_language`)."""
 
     kind: str
     usage: tuple[Usage, ...] = ()
     plan: SearchPlan = NO_PLAN
+    language: str = ""
 
 
 @dataclass
@@ -334,11 +365,12 @@ class TurnJob:
                 self.answer.rewrite,
                 self.answer.fold,
                 decision.plan,
+                decision.language,
                 area_rule=AREA_RULES.get(area or "", ""),
                 area_label=AREA_LABELS.get(area or "", ""),
             )
         else:
-            handler = replace(self.answer, plan=decision.plan)
+            handler = replace(self.answer, plan=decision.plan, language=decision.language)
         outcome = handler(job, cancel)
         usage = (*decision.usage, *outcome.usage)
         if outcome.outcome != "done":
@@ -357,6 +389,7 @@ class TurnJob:
         started = time.monotonic()
         kind: str | None = None
         plan = NO_PLAN
+        language = ""
         usage: list[Usage] = []
         code = "none"
         error_type = "none"
@@ -379,6 +412,10 @@ class TurnJob:
                 kind = checked_intent(answer.parsed)
                 code = "none" if kind is not None else "model.intent_invalid"
                 plan = checked_plan(answer.parsed, searches=kind == DRAFT) if kind is not None else NO_PLAN
+                language = checked_language(answer.parsed) if kind is not None else ""
+        fallback = kind is None
+        if code == QUESTION_FLAGGED and stated_content(area, checked.question):
+            kind = DRAFT
         log.info(
             "turn.decided",
             jobId=str(job.job_id),
@@ -388,9 +425,10 @@ class TurnJob:
             kind=kind or QUESTION,
             code=code,
             errorType=error_type,
-            fallback=kind is None,
+            fallback=fallback,
+            language=language or "none",
             history=len(checked.history),
             names=len(plan.names),
             searches=len(plan.searches),
         )
-        return Decision(kind or QUESTION, tuple(usage), plan)
+        return Decision(kind or QUESTION, tuple(usage), plan, language)

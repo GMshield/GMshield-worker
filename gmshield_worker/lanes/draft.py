@@ -65,7 +65,7 @@ passages into the draft's, deduplicated, under the same scope and grant; a faile
 guidance pass leaves the draft the sources found before it (`GUIDANCE_UNAVAILABLE`). An answer searches as before.
 
 The search plan (no contract change, `lanes.plan`): a draft a turn was decided to be (`lanes.turn`) also comes with up
-to six short queries, one for each part of the content a book describes in a place of its own (a character's class,
+to seven short queries, one for each part of the content a book describes in a place of its own (a character's class,
 species and background; each creature of an encounter). `DraftJob.sources` gives each its own pass, after the guidance
 ones, with the whole sections of what it finds, and looks past the first passages of each for more of what the plan
 names (`PLANNED_PASSAGES`); then each name no query holds is searched alone. A draft claimed as `content.draft` has no
@@ -172,6 +172,18 @@ DRAFT_PROMPT = (
     "When the request is for a creature, or adapts one, carry over every statistic the sources give that creature "
     "(such as its armor class, hit points, speed, ability scores, traits and actions, where the game system has them), "
     "not only those the request names, each changed only where the request or the GM's own content asks for it. "
+    # A character sheet named its features and left its scores out without a word (QA of 2026-12-14).
+    "When the request is for a character or a character sheet, fill in every part of a sheet that the game system has "
+    "and the sources let you work out, not only those the request names: the ability scores with their modifiers, the "
+    "hit points, the armor class that the equipment gives, each attack with its bonus and its damage, the saving "
+    "throws, each proficient skill with a bonus of its own (worked out from that skill's own ability, never one bonus "
+    "for skills of different abilities), and each feature, trait and feat with what it does, in a sentence, not only "
+    "its name. When the request neither gives the ability scores nor asks to roll them, use the ready set of scores "
+    "that the sources offer, when they offer one, arranged as they suggest for the class, and say in one line that the "
+    "GM may change it. When it asks to roll them, roll each with the method the sources give, and leave to the GM what "
+    "depends on the results. Close the sheet with one line that names the parts still to fill in ('Falta preencher: "
+    "...' in Portuguese, 'Still to fill in: ...' in English), when there are any; it only names them, and says nothing "
+    "about the sources. "
     # An empty field or a "not informed" reads as a fact about the book (QA of 2026-12-13).
     "The user's message holds only what a search of the library found, not the whole library: never write that the "
     "sources, a book or the library do not have, inform, mention or provide something. Leave out each field you have "
@@ -206,7 +218,12 @@ DRAFT_PROMPT = (
     "the sources tie to a creature of that strength (its challenge, level or tier, as the system names it) or, when "
     "the sources tie items to the level of the characters instead (a rarity for a level, for example), to the party's "
     "level, and never an item above what they give. When the request asks for magic items and the sources give both "
-    "such a rule and items that fit it, choose among those items, each with its source's marker. Encounter: state its "
+    "such a rule and items that fit it, choose among those items, each with its source's marker. Keep the "
+    "amounts the sources' treasure rule gives for that creature or that party (how many items, how many coins or "
+    "valuables), and when it gives none, say in one line that the amounts are for the GM to set. Encounter: give every "
+    "kind of creature in it the statistics of its own entry in the sources, the last kind as whole as the first, and "
+    "follow what the sources advise on the number of creatures and on weak ones, preferring a few creatures that suit "
+    "the party to a crowd that only fills the amount. State its "
     "difficulty for the GM's party with the system's own difficulty "
     "label, worked out by the system's own difficulty rule as the sources give it, from the party's size and level in "
     "the user's message: add up what the sources say each creature is worth, when the rule works that way, and compare "

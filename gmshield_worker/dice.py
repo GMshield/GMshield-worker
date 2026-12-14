@@ -9,6 +9,8 @@ The rules are the application's dice roller's: the frontend's `src/dice.ts` is t
 terms joined by `+` or `-`, each a product of factors joined by `*`; a factor is a dice group `[N]dS` or a whole number
 without leading zeros; white space only at either end and around a sign. S runs from 2 to 1000, N from 1 to 100 with at
 most 100 dice in all, a number from 0 to 1000, the largest total to `MAX_TOTAL`, and at least one dice group is needed.
+One thing is this module's alone, since a chat has no other way to say it: a group may keep only its highest or lowest
+dice, `4d6kh3` or `2d20kl1` (`k` alone keeps the highest), from one of them to all.
 Each die comes from the system's secure random source, with no bias.
 """
 
@@ -30,22 +32,33 @@ MAX_TOTAL = 1_000_000_000
 _SPACE = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 _AROUND_SIGN = re.compile(rf"[{_SPACE}]*([+*-])[{_SPACE}]*")
 _ENDS = re.compile(rf"^[{_SPACE}]+|[{_SPACE}]+$")
-_FACTOR = re.compile(r"(?:([1-9][0-9]{0,2})?d([1-9][0-9]{0,3})|(0|[1-9][0-9]{0,3}))", re.ASCII)
+_FACTOR = re.compile(
+    r"(?:([1-9][0-9]{0,2})?d([1-9][0-9]{0,3})(?:k([hl]?)([1-9][0-9]{0,2}))?|(0|[1-9][0-9]{0,3}))", re.ASCII
+)
+_LOWER = str.maketrans("DKHL", "dkhl")
 
 # A whole number from 0 up to, not including, its argument.
-type Draw = Callable[[int], int]
+Draw = Callable[[int], int]
 
 
 @dataclass(frozen=True)
 class Factor:
-    """A dice group (`count` dice of `sides`), or a number (`sides` 0, `count` its value)."""
+    """A dice group (`count` dice of `sides`, of which `keep` count: the highest, or the `lowest`), or a number
+    (`sides` 0, `count` its value)."""
 
     count: int
     sides: int = 0
+    keep: int = 0
+    lowest: bool = False
 
     @property
     def most(self) -> int:
-        return self.count * self.sides if self.sides else self.count
+        return self.keep * self.sides if self.sides else self.count
+
+    def kept(self, results: list[int]) -> list[int]:
+        """The dice that count, in the order they were rolled; of equal ones, the first rolled."""
+        order = sorted(range(len(results)), key=lambda at: results[at] if self.lowest else -results[at])
+        return [results[at] for at in sorted(order[: self.keep])]
 
     @property
     def text(self) -> str:
@@ -64,16 +77,18 @@ def _factor(text: str) -> Factor | None:
     read = _FACTOR.fullmatch(text)
     if read is None:
         return None
-    count, sides, number = read.groups()
+    count, sides, which, keep, number = read.groups()
     if number is not None:
         return Factor(int(number)) if int(number) <= MAX_NUMBER else None
-    group = Factor(int(count or 1), int(sides))
-    return group if group.count <= MAX_DICE and MIN_SIDES <= group.sides <= MAX_SIDES else None
+    dice = int(count or 1)
+    group = Factor(dice, int(sides), int(keep or dice), which == "l")
+    fits = dice <= MAX_DICE and MIN_SIDES <= group.sides <= MAX_SIDES and group.keep <= dice
+    return group if fits else None
 
 
 def parse(text: str) -> tuple[Term, ...] | None:
-    """The terms of a formula, or None when the dice roller would not read it."""
-    joined = _AROUND_SIGN.sub(r"\1", _ENDS.sub("", text)).replace("D", "d")
+    """The terms of a formula, or None for a text that is none (see the module)."""
+    joined = _AROUND_SIGN.sub(r"\1", _ENDS.sub("", text)).translate(_LOWER)
     # The signs between the terms, kept as pieces of their own: term, sign, term, sign, ...
     pieces = ["+", *re.split(r"([+-])", joined)]
     terms: list[Term] = []
@@ -89,19 +104,21 @@ def parse(text: str) -> tuple[Term, ...] | None:
 
 
 def normalised(terms: tuple[Term, ...]) -> str:
-    """The formula with no white space and every count written, as the dice roller shows it."""
+    """The formula with no white space and every count written, as the dice roller shows it; which dice are kept is
+    not in it (`rolled` shows them)."""
     signed = "".join(("-" if term.sign < 0 else "+") + "*".join(one.text for one in term.factors) for term in terms)
     return signed.removeprefix("+")
 
 
-def rolled(text: str, draw: Draw = secrets.randbelow) -> str:
+def rolled(text: str, draw: Draw = secrets.randbelow) -> str | None:
     """The roll of a formula as the GM reads it, in no language: the formula, each die and the total, "2d6+3 (4, 5) =
-    12"; each group named when there are several, "1d8+2d6 (1d8: 5 · 2d6: 3, 4) = 12"; "1d20 = 13" for one die alone.
-    A text that is no formula comes back as it is: nothing is rolled for it."""
+    12"; each group named when there are several, "1d8+2d6 (1d8: 5 · 2d6: 3, 4) = 12"; "1d20 = 13" for one die alone. A
+    group that keeps some of its dice shows them after an arrow, "4d6 (3, 2, 2, 5 → 3, 2, 5) = 10". None for a text that
+    is no formula: nothing is rolled for it."""
     terms = parse(text)
     if terms is None:
-        return text
-    groups: list[tuple[str, list[int]]] = []
+        return None
+    groups: list[tuple[str, str]] = []
     total = 0
     for term in terms:
         product = term.sign
@@ -109,14 +126,15 @@ def rolled(text: str, draw: Draw = secrets.randbelow) -> str:
             if not one.sides:
                 product *= one.count
                 continue
-            results = [draw(one.sides) + 1 for _ in range(one.count)]
-            groups.append((one.text, results))
-            product *= sum(results)
+            rolls = [draw(one.sides) + 1 for _ in range(one.count)]
+            kept = one.kept(rolls)
+            shown = ", ".join(map(str, rolls))
+            groups.append((one.text, f"{shown} → {', '.join(map(str, kept))}" if len(kept) < len(rolls) else shown))
+            product *= sum(kept)
         total += product
     formula = normalised(terms)
     if len(groups) == 1:
-        name, results = groups[0]
-        shown = ", ".join(map(str, results))
-        return f"{formula} = {total}" if formula == name and len(results) == 1 else f"{formula} ({shown}) = {total}"
-    shown = " · ".join(f"{name}: {', '.join(map(str, results))}" for name, results in groups)
-    return f"{formula} ({shown}) = {total}"
+        ((name, results),) = groups
+        alone = formula == name and name.startswith("1d")
+        return f"{formula} = {total}" if alone else f"{formula} ({results}) = {total}"
+    return f"{formula} ({' · '.join(f'{name}: {results}' for name, results in groups)}) = {total}"
