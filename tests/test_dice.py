@@ -6,6 +6,7 @@ a whole answer and a whole draft against the backend's stand-in, with the mark t
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import threading
 from collections.abc import Iterator
@@ -17,6 +18,7 @@ from langchain_core.outputs import ChatGenerationChunk
 
 from gmshield_worker import dice
 from gmshield_worker.lanes import answer, draft
+from gmshield_worker.lanes.plan import SearchPlan
 from gmshield_worker.models.fake import FakeChatModel
 from gmshield_worker.models.output import CitationMarkers, TextDelta
 from tests.conftest import StandIn, log_lines
@@ -281,6 +283,59 @@ def test_the_prompts_leave_every_roll_to_the_application(prompt: str) -> None:
     assert prompt.split(answer.DICE_RULE)[1][0].isupper()
     # Its examples are formulas that read, and its limit is the one the code holds.
     examples = re.findall(r"\[\[roll:([^\]<]+)\]\]", answer.DICE_RULE)
-    assert examples == ["1d20+2", "4d6kh3"]
+    assert examples == ["2d6+1", "4d6kh3"]
     assert all(dice.parse(example) is not None for example in examples)
     assert dice.SUMMED_DICE == 1000
+
+
+def test_a_tray_hands_its_dice_over_in_order_and_rolls_the_rest() -> None:
+    drawn: list[int] = []
+
+    def draw(sides: int) -> int:
+        drawn.append(sides)
+        return len(drawn) % sides
+
+    tray = dice.Tray(draw)
+    assert set(tray.dice) == set(dice.TRAY_SIDES)
+    assert all(len(values) == dice.TRAY_DICE for values in tray.dice.values())
+    assert all(1 <= value <= sides for sides, values in tray.dice.items() for value in values)
+    sixes = tray.dice[6]
+    rolled = len(drawn)
+    assert tray.rolled("2d6+1") == f"2d6+1 ({sixes[0]}, {sixes[1]}) = {sixes[0] + sixes[1] + 1}"
+    assert tray.rolled("1d6") == f"1d6 = {sixes[2]}"
+    assert tray.rolled("1d100") == f"1d100 = {tray.dice[100][0]}"
+    assert len(drawn) == rolled
+    # A die the tray does not hold, and more than it holds, are rolled then.
+    assert tray.rolled("1d7") is not None
+    assert tray.rolled("20d8") is not None
+    assert tray.rolled("1d8") is not None
+    assert drawn[rolled:] == [7, 8]
+    assert tray.rolled("no dice") is None
+
+
+@pytest.mark.parametrize("reads", [True, False])
+def test_the_model_sees_the_dice_only_of_a_roll_it_must_read_in_a_table(
+    stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], reads: bool
+) -> None:
+    seen.clear()
+    model = writing("Saiu [[roll:1d100]]: um sino.")
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
+    job = claimed(stand_in, "role na tabela de bugigangas", NO_SOURCES)
+    job.input["rolls"] = stand_in.jobs[str(job.job_id)].input["rolls"] = True
+    handler_ = dataclasses.replace(handler(stand_in, lib), plan=SearchPlan(reads_roll=reads))
+
+    assert handler_(job, threading.Event()).outcome == "done"
+
+    (messages,) = seen
+    system, user = (str(message.content) for message in messages)
+    text = "".join(event["text"] for event in every_event(stand_in, job) if event["type"] == "delta")
+    shown = re.fullmatch(r"Saiu 1d100 = (\d+): um sino\.", text)
+    assert shown is not None, text
+    assert (answer.TRAY_RULE in system) is reads
+    line = re.search(r'<dice die="d100">(\d+), ', user)
+    assert (line is not None) is reads
+    if line is not None:
+        # What the GM reads is the die the model was shown, and no line holds it.
+        assert line[1] == shown[1]
+        assert answer.TRAY_LABEL in user
+    assert "<dice" not in capsys.readouterr().out

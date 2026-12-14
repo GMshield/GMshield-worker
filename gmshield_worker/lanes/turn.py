@@ -186,28 +186,39 @@ INTENT_PROMPT = (
     "names: the GM's books may be in another language than the request. List the names of the game elements the "
     "request is about (a creature, a spell, an item, a class, an ability, a condition, a rule), those it only points "
     "back to in an earlier turn included, and, for a question on how to do something, the name of the action or the "
-    "rule that decides it, and, for a request to roll an attack or its damage, the rule on critical hits, as a "
+    "rule that decides it, and, for a request to roll dice, the rule that says which dice that roll uses and, for an "
+    "attack or its damage, the rule on critical hits, as a "
     "published book in the other language prints them: in English for a "
     "request in Portuguese or in any other language; for a request in English, each as an English book prints it, and "
     "then as a Portuguese one does when that is another word. Only the names, at most "
     "six, the most important first; leave out a name the GM made up, and give an empty list when the request names no "
     "such element. "
     "searches: an empty list for a 'question'. For a 'draft', one short search query for each part of the content that "
-    "a game book describes in a place of its own and that the request does not state itself, at most nine, the most "
-    "important first. For a character: the class's basic traits (hit points, proficiencies, starting equipment); the "
-    "features that class gains by level, up to the level asked for; the species or ancestry and its traits; the "
-    "background with the feat it gives; the table of armor with the armor class each one gives; the table of weapons "
-    "with the damage, the properties and the mastery of each one; the ways to generate a new character's ability "
-    "scores; how a character of that level gets hit points and armor class; the spells of that class, when it casts "
-    "them. For a creature: the "
+    "a game book describes in a place of its own and that the request does not state itself, at most eleven, the most "
+    "important first. The library may hold any game, so name the parts in the words of the game that the request or "
+    "the conversation shows; when nothing shows it, use plain words that fit any game, not the terms of one. "
+    "For a character: how this game creates a character, step by step; the whole entry of each option the request "
+    "names (a class, an occupation, a playbook, an ancestry, or whatever this game calls it), with all it gives at the "
+    "start; what that option gives as the character advances, up to the point asked for; for each choice the game asks "
+    "for and the request leaves open, the options with what each one gives; how the starting attributes or ratings are "
+    "set, with the ready values the game offers; how the character's numbers are worked out (its health, its defense, "
+    "its attacks); the table of armor or protection with what each one gives; the table of weapons with the damage and "
+    "the properties of each one; the spells or powers open to that character, when it has any. "
+    "For a creature: the "
     "whole entry of that creature or of the one it is based on. For an encounter: the entry of each creature in it, "
     "and the advice on how many creatures an encounter holds. For loot: the entry of the creature with the gear it "
-    "carries; the starting equipment at higher levels, which gives the gold and the magic items that suit characters "
-    "of each level; and, when the request asks for magic items, magic items of the rarity that suits the characters' "
-    "level. When the request changes or continues a draft that the last turn wrote, the parts that draft has are "
+    "carries; what money, equipment and items the game gives or suggests for characters of that level or experience; "
+    "and, when the request asks for special or magic items, items of the rarity, value or level that suits the "
+    "characters. When the request changes or continues a draft that the last turn wrote, the parts that draft has are "
     "searched again, as if they had been asked for now, so that its sources are found again. Write each query as a "
     "few words in English followed by the same words in the language of the request. Give an empty list when the "
     "request states the whole content itself. "
+    # Dice read against a table or a list of outcomes (`dice.Tray`): the model must know the result to name the entry.
+    "Answer also with readsRoll: true only when the request asks to roll dice now and the result is to be read in "
+    "something a game book holds: a table with a row for each result, a list of outcomes by range, or a count of "
+    "successes ('roll on the table of trinkets', 'roll to see which complication comes up'). It is false for any other "
+    "roll (an attack, a damage, an initiative, the attributes of a character, dice the request names with no table) "
+    "and when the request asks for no roll. "
     "Answer also with language, the language the reply must be written in: the language of the request's own words, "
     "whatever the language of a name or a quote in it, of the earlier turns or of the library, unless the request asks "
     "for another. 'pt' is Portuguese, 'en' is English, 'other' is any other language."
@@ -223,8 +234,8 @@ INTENT_SUMMARY_RULE = (
 
 def intent_schema() -> dict[str, Any]:
     """The structured output: `kind`, `question` or `draft`; the search plan's `names` and `searches`, lists of strings
-    (their limits are `lanes.plan`'s, not the schema's: providers differ on them); and `language`, the reply's, one of
-    `LANGUAGES`. Strict: every property required, no other property."""
+    (their limits are `lanes.plan`'s, not the schema's: providers differ on them), and `readsRoll`; and
+    `language`, the reply's, one of `LANGUAGES`. Strict: every property required, no other property."""
     texts = {"type": "array", "items": {"type": "string"}}
     return {
         "title": INTENT_TITLE,
@@ -234,9 +245,10 @@ def intent_schema() -> dict[str, Any]:
             "kind": {"type": "string", "enum": [QUESTION, DRAFT]},
             "names": texts,
             "searches": texts,
+            "readsRoll": {"type": "boolean"},
             "language": {"type": "string", "enum": list(LANGUAGES)},
         },
-        "required": ["kind", "names", "searches", "language"],
+        "required": ["kind", "names", "searches", "readsRoll", "language"],
         "additionalProperties": False,
     }
 
@@ -434,5 +446,6 @@ class TurnJob:
             history=len(checked.history),
             names=len(plan.names),
             searches=len(plan.searches),
+            readsRoll=plan.reads_roll,
         )
         return Decision(kind or QUESTION, tuple(usage), plan, language)

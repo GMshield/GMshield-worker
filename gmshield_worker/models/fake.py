@@ -57,7 +57,8 @@ the user turn's `<area>` is a creation assistant's (`_in_a_creation_area`) and t
 a
 request that states content is a draft. Else `{kind: "question"}`. The answer's search plan (`lanes.plan`) is the rest
 of a `fake:names <name> | <name>` line of the request as `names` and of a `fake:searches <query> | <query>` line as
-`searches`, each an empty list without its line, so no recorded flow moves. `fake:refusal` and `fake:truncated` give no
+`searches`, each an empty list without its line, so no recorded flow moves; its `readsRoll` is whether the request
+holds `fake:reads-roll`. `fake:refusal` and `fake:truncated` give no
 call and their stop, as for the other schemas.
 
 The GM's own content: when a draft's system message holds the rules on it (`OWN_MARKER`, the words that open them in
@@ -178,6 +179,7 @@ INTENT_TOOL = "turn_intent"
 # The search plan a decision's answer holds (the same linear shape as a record's line).
 NAMES = "fake:names"
 SEARCHES = "fake:searches"
+READS_ROLL = "fake:reads-roll"
 _NAMES_LINE = re.compile(r"fake:names[ \t]+([^\s<][^\n<]{0,499})")
 _SEARCHES_LINE = re.compile(r"fake:searches[ \t]+([^\s<][^\n<]{0,999})")
 _INTENT_OPENERS = ("por favor", "please", "poderia", "pode", "could you", "can you", "would you")
@@ -443,6 +445,7 @@ def fake_intent(text: str) -> dict[str, Any]:
         "kind": "draft" if wanted or stated else "question",
         "names": _listed(_NAMES_LINE, asked),
         "searches": _listed(_SEARCHES_LINE, asked),
+        "readsRoll": READS_ROLL in asked,
         "language": "other",
     }
 

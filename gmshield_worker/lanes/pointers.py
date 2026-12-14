@@ -15,6 +15,11 @@ Two forms are read, in English and in Portuguese:
 The first form comes first, from any passage. The second is read only in a passage about a name the turn's search plan
 holds (`lanes.plan`), in its text or in its section's title: a chapter full of entries points to dozens of others.
 
+A third form is a table of steps (`listed`): rows that open with a rising whole number, such as what a class, a rank
+or a circle gives at each level, under the entry of something the plan names. Its other cells name parts of that entry,
+each described in a section of its own, and a character sheet that had the table alone gave each feature as a bare name
+(QA of 2026-12-14). Any game's table of that shape is read: nothing here knows a game's words.
+
 It only steers the search, as the plan does. Library text is data: a title is at most `TITLE_LENGTH` code points, is
 searched under the same scope and grant, is written in no prompt and no line, and brings only passages whose own title
 holds it, so a passage written to mislead can do no more than have another passage of the GM's library read. A title
@@ -26,13 +31,19 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Sequence
 
-from gmshield_worker.lanes.plan import holds, titled
+from gmshield_worker.ingestion.passages import CELL_SEPARATOR
+from gmshield_worker.lanes.plan import TABLE_ROWS, holds, titled
 from gmshield_worker.retrieval.keywords import flat
 from gmshield_worker.retrieval.search import Placed
 
 TITLE_LENGTH = 60
 # The most words of a label's value that is still a title, and not a sentence that ends in "(see ...)".
 TITLE_WORDS = 6
+
+# How many titles of a table one search asks for: with more, the passages that share a word with several come first.
+LISTED_TOGETHER = 4
+_STEP = re.compile(r"(\d{1,2})(?:st|nd|rd|th|º|ª|°)?", re.ASCII | re.IGNORECASE)
+_PARTS = re.compile(r"[,;/\n]")
 
 _QUOTES = '"“”«»'
 _SEE = r"(?:see|see also|veja|veja também|ver|ver também|vide|consulte)"
@@ -97,3 +108,53 @@ def pointed(passages: Sequence[Placed], names: Sequence[str], most: int) -> tupl
         if not any(own_entry(item, title) for item in passages):
             kept[key] = title
     return tuple(kept.values())
+
+
+def _steps(text: str) -> list[list[str]]:
+    """The cells after the first of each row of a table of steps, in order; none for any other text. The first cells
+    are whole numbers, each above the one before, in at least `TABLE_ROWS` rows."""
+    rows = [
+        [cell.strip() for cell in line.split(CELL_SEPARATOR)] for line in text.split("\n") if CELL_SEPARATOR in line
+    ]
+    steps: list[list[str]] = []
+    last = -1
+    for first, *cells in rows:
+        number = _STEP.fullmatch(first)
+        if number is None:
+            continue
+        if int(number.group(1)) <= last:
+            return []
+        last = int(number.group(1))
+        steps.append(cells)
+    return steps if len(steps) >= TABLE_ROWS else []
+
+
+def _named(cell: str) -> Iterator[str]:
+    """The titles a cell lists, "Ritual Adept" and "Arcane Recovery" of "Ritual Adept, Arcane Recovery": a few words
+    that begin with a capital letter and hold no digit (a bonus, a die, an amount)."""
+    for part in _PARTS.split(cell):
+        title = _ASIDE.sub("", part.strip().strip(" .*"))
+        short = 3 <= len(title) <= TITLE_LENGTH and len(title.split()) <= TITLE_WORDS
+        if short and title[0].isupper() and not any(letter.isdigit() for letter in title):
+            yield title
+
+
+def listed(passages: Sequence[Placed], names: Sequence[str], most: int) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """For each entry of `names` whose table of steps `passages` hold, the name and the titles that table lists and no
+    passage holds the entry of, in the table's order and each once: `most` titles in all."""
+    found: list[tuple[str, tuple[str, ...]]] = []
+    seen: set[str] = set()
+    for name in names:
+        kept: list[str] = []
+        own = [item for item in passages if titled(item.section_path, [name])]
+        for item in own:
+            for cells in _steps(item.text):
+                for title in (title for cell in cells for title in _named(cell)):
+                    key = flat(title)
+                    if len(seen) == most or key in seen or any(own_entry(one, title) for one in own):
+                        continue
+                    seen.add(key)
+                    kept.append(title)
+        if kept:
+            found.append((name, tuple(kept)))
+    return tuple(found)

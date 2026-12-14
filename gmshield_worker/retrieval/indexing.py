@@ -5,9 +5,11 @@ into Qdrant; `index.removal` deletes a version's points.
 material's kind and language or null, Base64 of the owner's 32-byte token key) and exactly one of `passages` or
 `records`: the name of the input that holds the run, and what the run is.
 
-- A passages run, at most 200 passages, is read whole from its input as JSON Lines `{id, ordinal, page, title, text}`
-  (`read_passages`). Each passage is embedded with its title in the title slot (`embedding.py`) and its keyword vector
-  computed over its text.
+- A passages run, at most 200 passages, is read whole from its input as JSON Lines `{id, ordinal, page, title,
+  sectionPath, text}` (`read_passages`). Each passage is embedded with its whole section path in the title slot
+  (`section_line`, `embedding.py`) and its keyword vector computed over that path and its text: the last title alone,
+  "Level 2: Channel Divinity", does not say which class it belongs to. The line's `title`, that last title, is for
+  older workers.
 - A records run (Story 4.2 part B), about 200 records cut at a page's end by the backend, is read whole from its input
   as JSON Lines `{id, page, type, name, fields: [{name, value}]}` (`read_records`: a record's first page and its type's
   key, a core key or, from Story 4.4 part B, an approved type's). Each record is embedded with its name in the title
@@ -57,7 +59,7 @@ import json
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Any, Protocol, TypeIs
@@ -98,6 +100,9 @@ PASSAGES = "passages"
 RECORDS = "records"
 # A record's embedded text, its name and its fields' lines together, is cut to this many code points.
 RECORD_TEXT_LIMIT = 16_384
+# A section path as the index holds it (`section_line`): what joins its titles, and its most code points.
+SECTION_SEPARATOR = " > "
+SECTION_LIMIT = 300
 # A record type's key as the backend stores it (Story 4.4 part B, internal contract 1.21.0): a core key (`rule`,
 # `spell`, ...) or the key of a type the GM approved. One pattern for the index, the searches and the records step.
 RECORD_TYPE_KEY = re.compile(r"[a-z][a-z0-9_]{0,31}", re.ASCII)
@@ -137,7 +142,7 @@ class Passage:
     passage_id: str
     ordinal: int
     page: int
-    title: str = field(repr=False)
+    section: str = field(repr=False)
     text: str = field(repr=False)
 
 
@@ -271,25 +276,38 @@ def _lines(body: bytes) -> list[dict[str, Any]]:
     return found
 
 
+def section_line(path: Sequence[str]) -> str:
+    """A section path as the index holds it, "Classes > Cleric > Level 2: Channel Divinity": its titles, outermost
+    first, each once. Past `SECTION_LIMIT` code points the outermost ones are left out first, and the last is cut."""
+    titles: dict[str, str] = {}
+    for title in (" ".join(title.split()) for title in path if title.strip()):
+        titles.setdefault(title.casefold(), title)
+    kept = list(titles.values())
+    while len(kept) > 1 and len(SECTION_SEPARATOR.join(kept)) > SECTION_LIMIT:
+        del kept[0]
+    return SECTION_SEPARATOR.join(kept)[:SECTION_LIMIT]
+
+
 def read_passages(body: bytes) -> list[Passage]:
-    """The run's JSON Lines, each `{id, ordinal, page, title, text}`, in order with no id twice; `InputInvalid`
-    otherwise. Lines end at `\n` only: a text may hold U+2028, U+0085 and other Unicode line breaks, which JSON
-    writes unescaped."""
+    """The run's JSON Lines, each `{id, ordinal, page, title, sectionPath, text}`, in order with no id twice;
+    `InputInvalid` otherwise. Lines end at `\n` only: a text may hold U+2028, U+0085 and other Unicode line breaks,
+    which JSON writes unescaped."""
     found: list[Passage] = []
     for item in _lines(body):
-        ordinal, page, title, text = item.get("ordinal"), item.get("page"), item.get("title"), item.get("text")
+        ordinal, page, path, text = item.get("ordinal"), item.get("page"), item.get("sectionPath"), item.get("text")
         if (
             type(ordinal) is not int
             or ordinal < 0
             or (found and ordinal <= found[-1].ordinal)
             or type(page) is not int
             or not 1 <= page <= MAX_PAGE
-            or not isinstance(title, str)
+            or not isinstance(path, list)
+            or not all(isinstance(title, str) for title in path)
             or not isinstance(text, str)
             or not text
         ):
             raise InputInvalid
-        found.append(Passage(_uuid(item.get("id")), ordinal, page, title, text))
+        found.append(Passage(_uuid(item.get("id")), ordinal, page, section_line(path), text))
     if len({passage.passage_id for passage in found}) != len(found):
         raise InputInvalid
     return found
@@ -345,8 +363,13 @@ def record_text(record: Record) -> tuple[str, str]:
     return title, text
 
 
+def passage_keywords(passage: Passage) -> str:
+    """The text of a passage's keyword vector: its section line, when it has one, then its text."""
+    return f"{passage.section}\n{passage.text}" if passage.section else passage.text
+
+
 def _passage_item(passage: Passage) -> _Item:
-    return _Item(passage.passage_id, passage.page, passage.title, passage.text, passage.text)
+    return _Item(passage.passage_id, passage.page, passage.section, passage.text, passage_keywords(passage))
 
 
 def _record_item(record: Record) -> _Item:

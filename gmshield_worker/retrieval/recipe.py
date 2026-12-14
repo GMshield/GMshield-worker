@@ -24,6 +24,13 @@ name alone without fields); its payload adds `record_type`. This adds a format w
 embedded, and no version accepted before it has records (records are extracted from pipeline "8", first released with
 it), so no point is stale: "2" stays. Any later change to the record format bumps the recipe like any other.
 
+"3" (internal contract 1.41.0): as "2", but a passage is indexed under its whole section path
+(`indexing.section_line`: "Classes > Cleric > Level 2: Channel Divinity", at most 300 code points) instead of its last
+title: the path is the embedding's title, and the keyword vector covers the path, then the text. On 1,112 passages of
+the SRD, a feature that several classes have was found first under the right class in 27 of 29 questions, 14 before
+(2026-12-14). The format of a record does not change. While "3" re-indexes after a deploy, a search mixes points of
+both.
+
 A question (Story 2.3) is embedded under embeddinggemma's query prompt, `task: search result | query: {question}`, with
 the same model and `truncate: false`, and its keyword vector has the same token numbers, each valued 1
 (`keywords.query_vector`). The query prompt is part of the
@@ -33,4 +40,4 @@ search, not of the index: changing it needs no re-index and does not bump the re
 
 from __future__ import annotations
 
-INDEX_RECIPE = "2"
+INDEX_RECIPE = "3"

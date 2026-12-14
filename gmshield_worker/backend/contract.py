@@ -88,7 +88,10 @@ import re
 # takes a `tier` event of the word `roll`, which says that the text holds dice the worker rolled, and a turn with one is
 # not silent). The worker reads the key as optional and posts the word only for an input that carries it, so the minimum
 # stays at 1.20.0 (deploy order: any).
-MINIMUM_BACKEND_CONTRACT_VERSION = "1.20.0"
+# 1.41.0: a line of an index run's passages carries `sectionPath`, the whole path, beside `title`, its last element.
+# Index recipe "3" needs it, and a source indexed without it would record "3" all the same, so the minimum is 1.41.0
+# (deploy order: backend, then worker; an older worker reads `title` alone).
+MINIMUM_BACKEND_CONTRACT_VERSION = "1.41.0"
 # The first contract with `PUT /internal/v1/index-recipe`: the worker states its index recipe at every check only to a
 # backend at least this new, and works as before with an older one (the minimum above stays).
 INDEX_RECIPE_CONTRACT_VERSION = "1.12.0"

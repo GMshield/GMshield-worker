@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 
 from gmshield_worker.lanes import draft
-from gmshield_worker.retrieval import embedding
+from gmshield_worker.retrieval import embedding, indexing
 
 FOLDER = Path(__file__).resolve().parent / "fixtures" / "retrieval"
 PASSAGES = FOLDER / "passages.json"
@@ -35,6 +35,16 @@ class FixturePassage:
     section_path: list[str]
     title: str
     text: str
+
+    @property
+    def section(self) -> str:
+        """The section path as the index holds it."""
+        return indexing.section_line(self.section_path)
+
+    @property
+    def keywords(self) -> str:
+        """The text of its keyword vector."""
+        return indexing.passage_keywords(indexing.Passage(self.passage_id, 0, self.page, self.section, self.text))
 
 
 @dataclass(frozen=True)
@@ -112,16 +122,19 @@ def term_pairs() -> list[FixtureTermPair]:
 
 
 def inputs() -> list[str]:
-    """Every embedding input of the fixtures, in order: each passage's document prompt, then each question's query
-    prompt, then each library search's query prompt (Story 3.9), then each term pair's question (Story 4.6), then a
-    draft's guidance queries (Story 7.3, `lanes.draft.GUIDANCE_QUERIES`), exactly as the worker sends them."""
-    return (
-        [embedding.embedding_input(item.title, item.text) for item in passages()]
+    """Every embedding input of the fixtures, in order: each passage's document prompt under its section path, then
+    each SRD passage's under its title alone, as a record's is under its name, then each question's query prompt, then
+    each library search's query prompt (Story 3.9), then each term pair's question (Story 4.6), then a draft's guidance
+    queries (Story 7.3, `lanes.draft.GUIDANCE_QUERIES`), exactly as the worker sends them."""
+    found = (
+        [embedding.embedding_input(item.section, item.text) for item in passages()]
+        + [embedding.embedding_input(item.title, item.text) for item in passages() if item.srd]
         + [embedding.query_input(item.question) for item in questions()]
         + [embedding.query_input(item.query) for item in searches()]
         + [embedding.query_input(item.question) for item in term_pairs()]
         + [embedding.query_input(query) for query in draft.GUIDANCE_QUERIES]
     )
+    return list(dict.fromkeys(found))
 
 
 def recorded() -> dict[str, list[float]]:

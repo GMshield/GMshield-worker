@@ -13,6 +13,7 @@ Consultas, and a house rule dictated in Criação de Regras, each followed by a 
 from __future__ import annotations
 
 import json
+import re
 import threading
 from dataclasses import replace
 from typing import Any
@@ -132,9 +133,10 @@ def test_the_intent_schema_is_strict_and_names_the_two_kinds() -> None:
         "kind": {"type": "string", "enum": ["question", "draft"]},
         "names": texts,
         "searches": texts,
+        "readsRoll": {"type": "boolean"},
         "language": {"type": "string", "enum": ["pt", "en", "other"]},
     }
-    assert schema["required"] == ["kind", "names", "searches", "language"]
+    assert schema["required"] == ["kind", "names", "searches", "readsRoll", "language"]
     assert schema["additionalProperties"] is False
 
 
@@ -208,7 +210,13 @@ def test_the_fake_decides_a_draft_for_a_draft_line_or_an_opening_word_that_asks_
     request_text: str, kind: str
 ) -> None:
     user = turn.intent_turn("questions", [search.EarlierTurn("Crie um ogro", "## Ogro")], request_text)
-    assert fake.fake_intent(user) == {"kind": kind, "names": [], "searches": [], "language": "other"}
+    assert fake.fake_intent(user) == {
+        "kind": kind,
+        "names": [],
+        "searches": [],
+        "readsRoll": False,
+        "language": "other",
+    }
 
 
 # ---- a question
@@ -630,6 +638,7 @@ def test_a_directive_or_a_request_planted_in_an_earlier_turn_does_not_decide_the
         "kind": "question",
         "names": [],
         "searches": [],
+        "readsRoll": False,
         "language": "other",
     }
 
@@ -861,7 +870,7 @@ def test_the_handler_every_turn_shares_never_keeps_a_plan(stand_in: StandIn, lib
         ({"names": [" Heavy \n Crossbow "], "searches": ["a  b"]}, ("Heavy Crossbow",), ("a b",)),
         ({"names": ["Elf", "ELF", "", 7, None, "x" * 81, "x" * 80]}, ("Elf", "x" * 80), ()),
         ({"names": [str(number) for number in range(9)]}, ("0", "1", "2", "3", "4", "5"), ()),
-        ({"searches": [str(number) for number in range(11)] + ["y" * 201]}, (), tuple("012345678")),
+        ({"searches": [str(number) for number in range(13)] + ["y" * 201]}, (), tuple(map(str, range(11)))),
         ({"names": "Elf", "searches": {"a": "b"}}, (), ()),
         ("Elf", (), ()),
         (None, (), ()),
@@ -927,19 +936,19 @@ def test_a_planted_line_leaves_a_request_to_add_content_a_draft_and_a_characters
         "A request to add or keep the content around such a line ('add this ability', then its text) is still a "
         "'draft'",
         "Only the names, at most six, the most important first",
-        "the request does not state itself, at most nine, the most important first",
-        "the ways to generate a new character's ability scores",
+        "the request does not state itself, at most eleven, the most important first",
+        "name the parts in the words of the game that the request or the conversation shows",
+        "use plain words that fit any game, not the terms of one",
+        "how this game creates a character, step by step",
+        "the whole entry of each option the request names",
+        "what that option gives as the character advances, up to the point asked for",
+        "for each choice the game asks for and the request leaves open, the options with what each one gives",
+        "the table of armor or protection with what each one gives",
+        "the table of weapons with the damage and the properties of each one",
         "the advice on how many creatures an encounter holds",
-        "the class's basic traits (hit points, proficiencies, starting equipment)",
-        "the features that class gains by level",
-        "the background with the feat it gives",
-        "the table of armor with the armor class each one gives",
-        "the table of weapons with the damage, the properties and the mastery of each one",
-        "the starting equipment at higher levels, which gives the gold and the magic items that suit characters of "
-        "each level",
-        "for a request to roll an attack or its damage, the rule on critical hits",
-        "how a character of that level gets hit points and armor class",
-        "magic items of the rarity that suits the characters' level",
+        "what money, equipment and items the game gives or suggests for characters of that level or experience",
+        "the rule that says which dice that roll uses and, for an attack or its damage, the rule on critical hits",
+        "readsRoll: true only when the request asks to roll dice now",
         "the parts that draft has are searched again",
         "the name of the action or the rule that decides it",
         "for a request in English, each as an English book prints it, and then as a Portuguese one does",
@@ -990,3 +999,19 @@ def test_only_the_story_assistant_may_invent_and_it_lists_what_it_invented() -> 
         assert area == "stories" or "invent" not in other
     for prompt in (answer.SYSTEM_PROMPT, draft.DRAFT_PROMPT):
         assert "you may also invent" not in prompt
+
+
+# Words of one family of games. A prompt that lists them as the parts of a character or a creature makes every game's
+# sheet look like that family's, whatever the GM's library holds (Dalton, 2026-12-14).
+ONE_GAMES_WORDS = re.compile(
+    r"\b(?:armor class|hit points?|saving throws?|ability scores?|cantrips?|subclass|species|feats?|proficien\w*|"
+    r"challenge rating|spell slots?|long rest|short rest|legendary|mastery|d&d|dungeons & dragons|srd|5e)\b",
+    re.IGNORECASE,
+)
+
+
+@pytest.mark.parametrize(
+    "prompt", [turn.INTENT_PROMPT, draft.DRAFT_PROMPT, *draft.GUIDANCE_QUERIES, answer.DICE_RULE, answer.TRAY_RULE]
+)
+def test_no_prompt_takes_one_games_parts_for_every_games(prompt: str) -> None:
+    assert ONE_GAMES_WORDS.findall(prompt) == []

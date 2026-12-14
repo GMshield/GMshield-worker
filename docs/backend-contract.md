@@ -37,7 +37,7 @@ in `gmshield_worker/backend/contract.py` in the same change.
 ## Minimum contract version
 
 `MINIMUM_BACKEND_CONTRACT_VERSION` in `gmshield_worker/backend/contract.py` is the oldest backend internal contract
-the worker accepts: **1.20.0**. Against an older backend the worker logs one `backend.incompatible` line with both
+the worker accepts: **1.41.0**. Against an older backend the worker logs one `backend.incompatible` line with both
 versions, stays up, unhealthy, and keeps checking ([Contract version check](runtime.md#contract-version-check)).
 A second constant, `INDEX_RECIPE_CONTRACT_VERSION` (1.12.0), only gates the statement of the index recipe at every
 check.
@@ -58,6 +58,7 @@ The minimum was raised each time the worker began to need something:
 | 1.18.0 | records in the library search |
 | 1.19.0 | records in answers |
 | 1.20.0 | proposals of record types and terms |
+| 1.41.0 | the whole section path of an indexed passage (index recipe "3") |
 
 ## Features that need a newer backend
 

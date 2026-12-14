@@ -20,9 +20,9 @@ only reader and writer of Qdrant.
 
 - `index.change`: the claim input is `{source, owner, kind, language, tokenKey}` and exactly one of `passages` or
   `records`, the name of the run's input. A passages run (at most 200 passages) is read whole from the input
-  `passages`, JSON Lines `{id, ordinal, page, title, text}`. Four at a time (`BATCH`), each passage is embedded by
+  `passages`, JSON Lines `{id, ordinal, page, title, sectionPath, text}`. Four at a time (`BATCH`), each passage is embedded by
   `embeddinggemma:300m` through `POST {GMSHIELD_OLLAMA_URL}/api/embed` (plain httpx; input
-  `title: {title or "none"} | text: {text}`, `truncate: false`). Questions go first: within the worker, no index
+  `title: {section path or "none"} | text: {text}`, `truncate: false`). Questions go first: within the worker, no index
   call (a batch, or one passage or one part of a split passage) starts while a question's embedding waits or runs
   (`QUESTIONS_FIRST`, one gate shared by every `Embedder`), waiting at most 10 s (`INDEX_WAIT_SECONDS`) before it
   goes anyway. Ollama embeds one request at a time (about 0.6 s a passage), so a question waits behind at most one
@@ -36,6 +36,11 @@ only reader and writer of Qdrant.
   passage's token count, AVG = 250, a fixed, corpus-independent average) under index recipe "2"; under "1" each
   token was valued by its count. Qdrant applies the `idf` modifier. While a deploy's recipe "2" re-indexes, the
   points still under "1" carry raw counts, so a search may mix the two weightings until every source is re-indexed.
+  Index recipe "3" indexes a passage under its whole section path (`indexing.section_line`, "Classes > Cleric > Level 2:
+  Channel Divinity", at most 300 code points, the outermost titles left out first), in the embedding's title slot and
+  before the text in the keyword vector. Under "2" it was the last title alone, in the embedding only, so a feature
+  that twelve classes have did not say whose it was. It needs a backend at internal contract 1.41.0 (`sectionPath`),
+  now the minimum.
   Each passage is upserted as one point (id: the passage id; vectors `dense` and `sparse`; payload exactly
   `{owner, source, kind, page, language}`). The result is `{indexRecipe, points}`.
 - The records run: when an accepted version has records, its index set also holds runs of its
@@ -47,7 +52,7 @@ only reader and writer of Qdrant.
   `title: {name} | text: {lines}`, its fields as `name: value` lines (its name alone without fields), name and lines
   cut together to 16,384 code points; its keyword vector covers the same name and lines. Its point's id is the
   record's id and its payload exactly `{owner, source, kind, page, language, record_type}`: no name, field or text.
-  The index recipe stays "2" (`recipe.py` says why). Failures and retries are a passages run's; once a records
+  Records did not bump the recipe (`recipe.py` says why). Failures and retries are a passages run's; once a records
   run's retries are spent, the backend's next reconcile cuts only the records runs again, never the passages. The
   version records its recipe only once its records runs are done too. A question's passages search ignores record
   points, the [library search](#library-search) finds them, an answer finds them in a
