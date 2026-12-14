@@ -16,6 +16,10 @@ whole question missed). Only passages that hold the name are kept of such a sear
 first search found the entry: the room for whole sections may have gone to other passages before it, and the name's own
 search brings the rest of it.
 
+A planned query keeps the first passages it finds, then those under the title of something the plan names (`titled`)
+and the tables it asks for (`tabled`): the weapon table of a book, filed under the title of the rule printed before it,
+reached no character sheet, and the sheets had no weapon damage (QA of 2026-12-14).
+
 A plan only steers the search. It comes from a model, so nothing of it is ever written in the prompt of the answer or
 of the draft, shown to the GM or logged (counts only): the answer still rests on the passages alone. It is checked
 (`checked_plan`) and trusted in nothing: an entry that is no text, blank, too long or repeated is left out, and so is
@@ -29,6 +33,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from gmshield_worker.ingestion.passages import CELL_SEPARATOR
 from gmshield_worker.retrieval.keywords import flat
 
 # The most names and queries a plan keeps, and the longest of each, in code points.
@@ -38,6 +43,10 @@ SEARCHES_MAX = 9
 SEARCH_LENGTH = 200
 # The most names searched alone, the plan's first ones: each is one more search while the GM waits.
 NAME_PASSES = 3
+# What makes a passage a table, and how many of its column titles a query holds when it asks for that table.
+TABLE_ROWS = 3
+TABLE_HEADINGS = 2
+_TABLE_WORD = re.compile(r"\b(?:tables?|tabelas?)\b")
 
 
 @dataclass(frozen=True)
@@ -91,6 +100,19 @@ def with_names(query: str, names: Sequence[str]) -> str:
 def titled(path: Sequence[str], names: Sequence[str]) -> bool:
     """Whether a passage's section path holds one of `names`: it is a part of that thing's own entry or chapter."""
     return any(holds(title, name) for title in path for name in names)
+
+
+def tabled(text: str, query: str) -> bool:
+    """Whether a passage is a table that `query` asks for: rows of cells (as `ingestion.passages.table_text` writes
+    them), when the query says it wants a table or holds `TABLE_HEADINGS` of the titles of its columns. A book's table
+    may stand under the title of whatever came before it, so its section says nothing of what it holds."""
+    rows = [line for line in text.split("\n") if CELL_SEPARATOR in line]
+    if len(rows) < TABLE_ROWS:
+        return False
+    if _TABLE_WORD.search(flat(query)) is not None:
+        return True
+    headings = {cell.strip() for cell in rows[0].split(CELL_SEPARATOR) if cell.strip()}
+    return sum(holds(query, heading) for heading in headings) >= TABLE_HEADINGS
 
 
 def name_passes(names: Sequence[str], searches: Sequence[str] = ()) -> tuple[str, ...]:

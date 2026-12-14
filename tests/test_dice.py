@@ -213,7 +213,7 @@ def test_an_answer_that_only_rolls_shows_the_workers_roll_and_is_not_silent_for_
 ) -> None:
     seen.clear()
     model = writing("Iniciativa: [[roll:1d20+2]] [[tier:roll]]")
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     job = claimed(stand_in, "role 1d20+2 de iniciativa", NO_SOURCES)
     if rolls is not None:
         job.input["rolls"] = stand_in.jobs[str(job.job_id)].input["rolls"] = rolls
@@ -242,7 +242,7 @@ def test_a_draft_rolls_too_and_an_answer_with_no_roll_has_no_mark(
 ) -> None:
     monkeypatch.setattr(dice, "rolled", lambda formula: f"<{formula}>")
     model = writing("## Goblin\n\n- Pontos de vida: [[roll:3d6]]")
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     base = handler(stand_in, lib)
     job = claimed_draft(stand_in, "crie um goblin e role os pontos de vida dele", NO_SOURCES)
     job.input["rolls"] = stand_in.jobs[str(job.job_id)].input["rolls"] = True
@@ -256,7 +256,7 @@ def test_a_draft_rolls_too_and_an_answer_with_no_roll_has_no_mark(
 
     plain = claimed(stand_in, "oi", NO_SOURCES)
     plain.input["rolls"] = stand_in.jobs[str(plain.job_id)].input["rolls"] = True
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: FakeChatModel(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: FakeChatModel(provider=choice.provider))
     assert run(stand_in, lib, plain).outcome == "done"
     assert not [event for event in every_event(stand_in, plain) if event["type"] == "tier"]
     ended = [line["rolls"] for line in log_lines(capsys.readouterr().out) if line["event"] == "answer.ended"]

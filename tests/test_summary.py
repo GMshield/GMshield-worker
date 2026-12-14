@@ -522,7 +522,7 @@ def test_an_answer_with_turns_to_fold_reports_the_new_summary_with_the_claims_to
         return model(provider=choice.provider)
 
     monkeypatch.setattr(summary, "chat_model", fold_model)
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     serve_extra = carrying()
     job = claimed(stand_in, QUESTION, tiers=NO_SOURCES, extra=serve_extra, provider=provider)
 
@@ -625,7 +625,7 @@ def test_with_the_setting_off_no_summary_is_written_and_the_one_handed_is_still_
     built = counted(monkeypatch)
     seen: list[list[BaseMessage]] = []
     model = recording(seen)
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     job = job_of(stand_in, carrying())
     handler = answers(stand_in, lib, retrieval_fixtures.RecordedOllama())
     handler.fold = False
@@ -661,7 +661,7 @@ def test_turns_wait_until_four_of_them_can_be_folded_and_are_read_as_earlier_tur
     built = counted(monkeypatch)
     seen: list[list[BaseMessage]] = []
     model = recording(seen)
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     handler = answers(stand_in, lib, retrieval_fixtures.RecordedOllama())
 
     # One, two and three turns waiting: the answer reads them, no call is made, nothing is reported, no extra usage.
@@ -845,7 +845,7 @@ def test_a_cancelled_attempt_spends_no_fold_call(
 def test_a_turn_the_gm_stopped_still_folds_and_its_summary_is_stored(
     stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: SlowFake(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: SlowFake(provider=choice.provider))
     job = job_of(stand_in, carrying())
     stand_in.stop_after = 1
 
@@ -866,7 +866,7 @@ def test_a_draft_reports_its_proposal_and_the_summary_side_by_side_with_both_cal
 ) -> None:
     seen: list[list[BaseMessage]] = []
     model = recording(seen)
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     monkeypatch.setattr(draft, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     monkeypatch.setattr(summary, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     request = "fake:draft rule Acerto crítico\nRegistre a regra de acerto crítico"

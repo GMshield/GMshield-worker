@@ -109,7 +109,7 @@ def decided(out: str) -> dict[str, Any]:
 def patch_models(monkeypatch: pytest.MonkeyPatch, model: type[FakeChatModel]) -> None:
     """Every model of an attempt (the decision's, the answer's or the draft's, the proposal's) is `model`."""
     monkeypatch.setattr(turn, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     monkeypatch.setattr(draft, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
 
 
@@ -254,7 +254,7 @@ def test_the_decision_call_gets_instructions_only_and_its_own_short_model(
         return model(provider=choice.provider)
 
     monkeypatch.setattr(turn, "chat_model", intent_model)
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: model(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
     history = [{"question": "Crie um ogro", "answer": "## Ogro\n\nForça: alta"}]
     job = claimed(stand_in, REQUEST, [tier("system", [SRD, PT])], area="character-creation", history=history)
 
@@ -325,7 +325,7 @@ def test_a_draft_in_the_general_area_or_an_unknown_one_has_the_drafts_own_system
 def test_a_stopped_draft_reports_its_kind_and_makes_no_proposal_call(
     stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: SlowFake(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: SlowFake(provider=choice.provider))
     job = claimed(stand_in, "fake:draft creature Ogro\n" + REQUEST, NO_SOURCES, area="monsters")
     stand_in.stop_after = 1
 
@@ -435,7 +435,7 @@ def test_the_replys_language_picks_one_of_the_workers_own_rules_for_the_end_of_t
             systems.append(str(messages[0].content))
             return super()._stream(messages, *args, **kwargs)
 
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: Seen(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: Seen(provider=choice.provider))
     for kind, language, rule in (
         ("draft", "en", answer.LANGUAGE_RULES["en"]),
         ("question", "pt", answer.LANGUAGE_RULES["pt"]),
@@ -488,7 +488,7 @@ def test_a_failed_attempt_reports_no_result_and_keeps_the_decisions_usage(
         def _stream(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> Any:
             return super()._stream([HumanMessage("fake:refusal")], *args, **kwargs)
 
-    monkeypatch.setattr(answer, "chat_model", lambda choice, keys: RefusingDraft(provider=choice.provider))
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: RefusingDraft(provider=choice.provider))
     job = claimed(stand_in, "Crie um goblin xamã", NO_SOURCES, area="monsters")
 
     outcome = run(stand_in, lib, job)
@@ -899,6 +899,24 @@ def test_a_title_holds_a_name_as_whole_words_accents_and_case_aside() -> None:
     assert not plan.titled(["Shelf", "Elfin"], ["Elf"])
     assert not plan.titled([], ["Elf"])
     assert not plan.titled(["Elf"], [])
+
+
+WEAPON_TABLE = (
+    "Vex\nName | Damage | Properties | Mastery | Weight | Cost\n"
+    "Club | 1d4 Bludgeoning | Light | Slow | 2 lb. | 1 SP\nDagger | 1d4 Piercing | Finesse, Light | Nick | 1 lb. | 2 GP"
+)
+
+
+def test_a_table_is_known_by_its_rows_and_asked_for_by_name_or_by_its_columns() -> None:
+    # The book files it under the rule printed before it, so its title says nothing of it.
+    assert plan.tabled(WEAPON_TABLE, "Table of weapons / tabela de armas")
+    assert plan.tabled(WEAPON_TABLE, "Tabelas do livro")
+    assert plan.tabled(WEAPON_TABLE, "weapons: damage, PROPERTIES and mastery")
+    assert not plan.tabled(WEAPON_TABLE, "fighter class features by level, weapon mastery")
+    # A word that only begins like "table" asks for none, and prose or a single line of cells is none.
+    assert not plan.tabled(WEAPON_TABLE, "rules for the tabletop")
+    assert not plan.tabled("Vex\nIf you hit a creature with this weapon, you have Advantage.", "table of weapons")
+    assert not plan.tabled("Name | Damage\nClub | 1d4", "table of weapons")
 
 
 def test_a_planted_line_leaves_a_request_to_add_content_a_draft_and_a_characters_parts_are_searched_one_by_one() -> (

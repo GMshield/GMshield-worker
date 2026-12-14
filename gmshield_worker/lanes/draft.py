@@ -132,7 +132,7 @@ from gmshield_worker.lanes.answer import (
     Pass,
     name_pass,
 )
-from gmshield_worker.lanes.plan import name_passes, titled
+from gmshield_worker.lanes.plan import name_passes, tabled, titled
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models.chat import chat_model
 from gmshield_worker.models.output import MODEL_TIER, OWN_TIER, TierMark, Usage, new_call_id
@@ -176,18 +176,30 @@ DRAFT_PROMPT = (
     "When the request is for a creature, or adapts one, carry over every statistic the sources give that creature "
     "(such as its armor class, hit points, speed, ability scores, traits and actions, where the game system has them), "
     "not only those the request names, each changed only where the request or the GM's own content asks for it. "
+    # A reach of 5 feet became 10 in two drafts of three (QA of 2026-12-14).
+    "Copy each number of a source (a bonus, a reach, a range, a damage) exactly as the line it comes from prints it, "
+    "looking at that line again as you write it: never a number you expect, nor one of the line beside it. "
     # A character sheet named its features and left its scores out without a word (QA of 2026-12-14).
     "When the request is for a character or a character sheet, fill in every part of a sheet that the game system has "
     "and the sources let you work out, not only those the request names: the ability scores with their modifiers, the "
-    "hit points, the armor class that the equipment gives, each attack with its bonus and its damage, the saving "
+    "hit points, the armor class that the equipment gives, each weapon on the sheet with its attack bonus, its damage "
+    "and its range when it has one (worked out with the ability that the weapon's own properties allow, the "
+    "character's better one where they allow a choice), the saving "
     "throws, each proficient skill with a bonus of its own (worked out from that skill's own ability, never one bonus "
     "for skills of different abilities), and each feature, trait and feat with what it does, in a sentence, not only "
     "its name. When the request neither gives the ability scores nor asks to roll them, use the ready set of scores "
     "that the sources offer, when they offer one, arranged as they suggest for the class, and say in one line that the "
     "GM may change it. When it asks to roll them, roll each with the method the sources give, and leave to the GM what "
-    "depends on the results. Close the sheet with one line that names the parts still to fill in ('Falta preencher: "
-    "...' in Portuguese, 'Still to fill in: ...' in English), when there are any: only what is the GM's or the "
-    "player's to choose, and what depends on rolls whose result you do not see. Before you write it, look in the "
+    "depends on the results. For a character above the first level, apply what every level up to it gives: the whole "
+    "hit points, the features of the class and of its subclass, the spells, and each increase of the ability scores, "
+    "which you choose, name in one line and add once to the score itself, before you work out every number that "
+    "depends on it. Where an option you chose gives one more of something (a cantrip, a skill, a language, a spell "
+    "always prepared), list it and count it in the total you state. "
+    "Close the sheet with one line that names the parts still to fill in ('Falta preencher: "
+    "...' in Portuguese, 'Still to fill in: ...' in English), when there are any: what is the GM's or the "
+    "player's to choose, what depends on rolls whose result you do not see, and, last, each weapon of the sheet that "
+    "has no damage on it and each feature that has only its name, so that the GM never takes a sheet with a gap for a "
+    "whole one. Before you write it, look in the "
     "sources for each part it would name, and write in the sheet instead what they let you work out: the armor class "
     "from the armor and the shield on the sheet, the damage of each weapon on it, the bonus of each proficient skill, "
     "what the background's feat and each feature do, and what they change in the numbers above. It only names those "
@@ -232,6 +244,10 @@ DRAFT_PROMPT = (
     "gives none, say in one line that the amounts are for the GM to set. Encounter: give every "
     "kind of creature in it the statistics of its own entry in the sources, the last kind as whole as the first, and "
     "when the request asks for a creature and its allies, make the allies creatures of other kinds that suit it; "
+    "when the GM's own entry of a creature lacks numbers that it needs in play (its armor class, its hit points, its "
+    "attacks), take them from the system's entry of that creature, with that entry's marker, and say so in one line, "
+    "or name in one line what no source gives; never bring in a named creature of the GM's campaign that the request "
+    "does not name; "
     "follow what the sources advise on the number of creatures and on weak ones, preferring a few creatures that suit "
     "the party to a crowd that only fills the amount. State its "
     "difficulty for the GM's party with the system's own difficulty "
@@ -301,8 +317,11 @@ GUIDANCE_QUERIES = (DIFFICULTY_QUERY, TREASURE_QUERY)
 # fifth of a second, and more only while a file's passages are still being indexed.
 PLANNED_SECONDS = 6.0
 # The most passages of a tier a planned search gives: its first `search.GUIDANCE_LIMIT`, then those of the entry or the
-# chapter of something the plan names (a class's features, each a passage of its own).
+# chapter of something the plan names (a class's features, each a passage of its own), and the tables it asks for.
 PLANNED_PASSAGES = search.LIMIT + search.GUIDANCE_LIMIT
+# The most tokens of a draft, twice an answer's: a whole character sheet of a higher level was cut at 4,096 (QA of
+# 2026-12-14). What it writes is all that is paid for; the limit only stops a draft that never ends.
+DRAFT_MAX_TOKENS = 8192
 # Story 7.3: the line of a guidance pass that failed; the draft goes on with the sources it found.
 GUIDANCE_UNAVAILABLE = "draft.guidance_unavailable"
 
@@ -379,6 +398,7 @@ class DraftJob(AnswerJob):
 
     unit: ClassVar[str] = UNIT
     further_failed: ClassVar[str] = GUIDANCE_UNAVAILABLE
+    max_tokens: ClassVar[int] = DRAFT_MAX_TOKENS
 
     def proposal_area(self) -> str:
         """The description of the area the draft was asked in, for the proposal: none here (`lanes.turn.AreaDraftJob`
@@ -410,13 +430,15 @@ class DraftJob(AnswerJob):
         found = self.first_sources(job, checked, log)
         names = self.plan.names
 
-        def fits(item: search.Placed) -> bool:
-            return titled(item.section_path, names)
+        def planned(query: str) -> Pass:
+            def fits(item: search.Placed) -> bool:
+                return titled(item.section_path, names) or tabled(item.text, query)
 
-        deeper = search.Deeper(fits, sure=search.GUIDANCE_LIMIT, most=PLANNED_PASSAGES)
+            return Pass(query, deeper=search.Deeper(fits, sure=search.GUIDANCE_LIMIT, most=PLANNED_PASSAGES))
+
         passes = [
             *(Pass(query, whole=False) for query in GUIDANCE_QUERIES),
-            *(Pass(query, deeper=deeper) for query in self.plan.searches),
+            *(planned(query) for query in self.plan.searches),
             *(name_pass(name) for name in name_passes(names, self.plan.searches)),
         ]
         found = self.further(job, checked, found, passes, log, seconds=PLANNED_SECONDS)

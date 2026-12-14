@@ -162,7 +162,7 @@ READ_PASSAGES = "read_passages"
 # Story 4.2: the records step's structured output, and the line that asks the fake for one record.
 RECORDS_TOOL = "extracted_records"
 RECORD = "fake:record"
-_RECORD_BLOCK = re.compile(r'<passage id="([0-9a-f-]{36})"[^>]*>(.*?)</passage>', re.ASCII | re.DOTALL)
+_RECORD_BLOCK = re.compile(r'<passage id="([0-9a-f-]{36}|p[0-9]{1,4})"[^>]*>(.*?)</passage>', re.ASCII | re.DOTALL)
 # The name starts with a character that is no blank, so no run of blanks is ever matched two ways (linear).
 _RECORD_LINE = re.compile(r"fake:record[ \t]+([a-z][a-z0-9_]{0,31})[ \t]+([^\s<][^\n<]{0,199})")
 # Story 5.3 part B: the draft's proposal schema, the line of the request that sets its answer (the same linear shape
@@ -245,9 +245,15 @@ SAID_LEAD = "Você disse antes nesta conversa, e não vem das fontes: "
 # Story 4.4: the line that asks the fake for one proposal, which quotes the line itself (the same linear shape).
 PROPOSAL = "fake:proposal"
 _PROPOSAL_LINE = re.compile(r"fake:proposal[ \t]+(record_type|term)[ \t]+([^\s<][^\n<]{0,119})")
-_PASSAGE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII)
+# The ids a text holds, in order: a source's own anywhere in it, and a short one (`lanes.short_ids`) only where a data
+# block of the user turn names itself by it.
+_PASSAGE_ID = re.compile(
+    r'(?<=<passage id=")p[0-9]{1,4}(?=")|(?<=<record id=")r[0-9]{1,4}(?=")'
+    r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+    re.ASCII,
+)
 # A data block's id and tier, as `lanes.answer.user_turn` writes them: a passage's or (Story 4.3 part C) a record's.
-_TIERED = re.compile(r'<(?:passage|record) id="([0-9a-f-]{36})" tier="([a-z]+)"', re.ASCII)
+_TIERED = re.compile(r'<(?:passage|record) id="([0-9a-f-]{36}|[pr][0-9]{1,4})" tier="([a-z]+)"', re.ASCII)
 TIER_ORDER = ("campaign", "system", "other")
 # Story 3.8: the marker the model-knowledge rule names in the system message, and that opens the fake's model paragraph.
 MODEL_MARKER = "[[tier:model]]"
@@ -271,7 +277,9 @@ UNSET = "não definido"
 MECHANICS_MARKER = "When the request describes an idea"
 _MECHANICS_REQUEST = re.compile(r"\b(?:mecânic|mechanic|express)", re.IGNORECASE)
 MECHANIC = "fake:mechanic"
-_DATA_BLOCK = re.compile(r'<(?:passage|record) id="([0-9a-f-]{36})"[^>]*>(.*?)</(?:passage|record)>', re.DOTALL)
+_DATA_BLOCK = re.compile(
+    r'<(?:passage|record) id="([0-9a-f-]{36}|[pr][0-9]{1,4})"[^>]*>(.*?)</(?:passage|record)>', re.DOTALL
+)
 COVERED_HEADING = "## O que o sistema já cobre"
 ADD_HEADING = "## O que você precisaria acrescentar"
 TO_ADD = "- O restante da ideia, sem número nem escala: fica por sua conta."

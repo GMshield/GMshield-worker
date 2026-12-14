@@ -15,7 +15,9 @@
    backend's tier order) inside Azure's document delimiter (`DOCUMENTS_OPEN` … `DOCUMENTS_CLOSE`, the same for every
    provider), then the question. Azure's jailbreak check (Prompt Shields) then reads only the question; a passage's
    text, escaped, cannot end the delimiter. Nothing of the account (owner, token key) is sent. Only the ids handed to
-   the model may be cited (`CitationMarkers.give`).
+   the model may be cited. In the prompt each source goes by a short id of this attempt (`lanes.short_ids`: `p1`, `r1`),
+   which `CitationMarkers.give_named` turns back into its own: a UUID after every statement was more than half of what
+   the model wrote in a character sheet.
    Story 3.7: a block's `tier` is the backend's label of that passage (`Handed.tier`, from `JobPassage.tier`), copied,
    never worked out here. When passages of different tiers disagree, the instructions ask for the campaign's version
    first, then each other tier's as an alternative, each paragraph opened by `[[tier:<tier>]]`; only a tier of a
@@ -27,8 +29,8 @@
    Story 4.3 part C: the records follow the passages inside the same delimiter, each an escaped
    `<record id="…" tier="…" type="…"><name>…</name><field name="…">…</field></record>` block (data, never
    instructions, exactly as a passage); the model cites a record with `[[<record id>]]` as it cites a passage, a record
-   id is given as a record (`CitationMarkers.give(..., records=True)`, so its citation names `recordId`), and its tier
-   is given too.
+   id is given as a record (`CitationMarkers.give_named(..., records=True)`, so its citation names `recordId`), and its
+   tier is given too.
    Story 3.10 (internal contract 1.16.0): the input's `history`, the conversation's earlier turns oldest first, goes
    inside the same document delimiter before the passages, each turn an escaped `<earlier-turn><question>…</question>
    <answer>…</answer></earlier-turn>` element under `HISTORY_LABEL`, so Prompt Shields reads it as a document, never as
@@ -110,9 +112,10 @@ from gmshield_worker.lanes import summary as summaries
 from gmshield_worker.lanes.batches import BATCH_INTERVAL_SECONDS, MAX_EVENTS, EventBatcher, EventPoster
 from gmshield_worker.lanes.plan import NO_PLAN, SearchPlan, holds, name_passes, with_names
 from gmshield_worker.lanes.pointers import own_entry, pointed
+from gmshield_worker.lanes.short_ids import ShortIds, short_ids
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models import documents
-from gmshield_worker.models.chat import chat_model
+from gmshield_worker.models.chat import DEFAULT_MAX_TOKENS, chat_model
 from gmshield_worker.models.output import (
     MODEL_TIER,
     OWN_TIER,
@@ -472,6 +475,8 @@ class AnswerJob:
     language: str = ""
     unit: ClassVar[str] = UNIT
     further_failed: ClassVar[str] = NAMES_UNAVAILABLE
+    # The most tokens the model may write; a draft's is its own (`lanes.draft.DRAFT_MAX_TOKENS`).
+    max_tokens: ClassVar[int] = DEFAULT_MAX_TOKENS
 
     def instructions(self, model_knowledge: bool, history: bool, party: bool = False, summary: bool = False) -> str:
         """The system message for this input: an answer's (`system_prompt`)."""
@@ -597,24 +602,17 @@ class AnswerJob:
 
         handed, records = sources.passages, sources.records
         searched = time.monotonic()
-        markers = CitationMarkers(roll=dice.rolled)
-        markers.give(item.passage_id for item in handed)
-        markers.give((item.record_id for item in records), records=True)
-        markers.give_tiers(item.tier for item in handed)
-        markers.give_tiers(item.tier for item in records)
-        if checked.model_knowledge:
-            markers.give_tiers([MODEL_TIER])
-        if self.own_marker(checked):
-            markers.give_tiers([OWN_TIER])
+        short = short_ids(handed, records)
+        markers = self._markers(checked, short)
         earlier = bool(checked.history or checked.unsummarized)
         instructions = self._in_language(
             self.instructions(checked.model_knowledge, earlier, checked.party is not None, checked.summary is not None)
         )
         asked = user_turn(
-            handed,
+            short.handed,
             checked.question,
             checked.history,
-            records,
+            short.records,
             checked.party,
             summary=checked.summary,
             older=checked.unsummarized,
@@ -691,6 +689,20 @@ class AnswerJob:
             return ended(Outcome.failed(failed, retry=retry))
         return ended(self.finished(job, checked, model=model, text="".join(sent), cancel=cancel, log=log))
 
+    def _markers(self, checked: search.QuestionInput, short: ShortIds) -> CitationMarkers:
+        """What the model may write in this answer: the sources it was shown, by their short ids (each becomes the
+        source's own in every event), their tiers, and the words the turn allows."""
+        markers = CitationMarkers(roll=dice.rolled)
+        markers.give_named(short.passage_names)
+        markers.give_named(short.record_names, records=True)
+        markers.give_tiers(item.tier for item in short.handed)
+        markers.give_tiers(item.tier for item in short.records)
+        if checked.model_knowledge:
+            markers.give_tiers([MODEL_TIER])
+        if self.own_marker(checked):
+            markers.give_tiers([OWN_TIER])
+        return markers
+
     def _summarized(
         self,
         job: ClaimedJob,
@@ -747,7 +759,7 @@ class AnswerJob:
             return Outcome.failed(MODEL_INPUT_INVALID, retry=False)
         choice = job.model
         try:
-            model = chat_model(choice, self.keys)
+            model = chat_model(choice, self.keys, max_tokens=self.max_tokens)
         except ProviderUnavailable as unavailable:
             log.warn("answer.failed", jobId=job_id, provider=choice.provider, code=unavailable.code, retry=False)
             return Outcome.failed(unavailable.code, retry=False)
