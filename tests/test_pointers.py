@@ -9,7 +9,7 @@ import pytest
 
 from gmshield_worker.backend.client import JobsApi
 from gmshield_worker.lanes import answer, draft, plan
-from gmshield_worker.lanes.pointers import listed, own_entry, pointed
+from gmshield_worker.lanes.pointers import beside, choices, chosen, listed, own_entry, pointed, same_name, stepped
 from gmshield_worker.log import TraceLog
 from gmshield_worker.retrieval import embedding, search
 from tests.conftest import StandIn
@@ -199,9 +199,184 @@ def test_a_draft_searches_what_the_table_of_a_named_entry_lists(monkeypatch: pyt
     job.plan = plan.SearchPlan(("Cleric",))
     none: Any = None
     job.sources(none, none, none)
+    (rules,) = [item for item in asked if item.query.startswith("Spellcasting, ")]
+    assert rules.query == "Spellcasting, Divine Order, Channel Divinity, Cleric Subclass"
+    assert rules.deeper is not None
+    assert (rules.deeper.sure, rules.deeper.most) == (0, 4)
+    # A rule of the same name, wherever the book keeps it, and never another option's part of that name.
+    assert rules.deeper.fits(passage("x", "Rules Glossary", "Channel Divinity"))
+    # Another class's part has the same name in a book that does not write the level before it.
+    assert not rules.deeper.fits(passage("x", "Classes", "Paladin", "Channel Divinity"))
+    assert not rules.deeper.fits(passage("x", "Classes", "Cleric", "Channel Divinity"))
+    assert not rules.deeper.fits(passage("x", "Classes", "Paladin", "Level 3: Channel Divinity"))
     (one,) = [item for item in asked if item.query.startswith("Cleric: ")]
     assert one.query == "Cleric: Spellcasting, Divine Order, Channel Divinity, Cleric Subclass"
     assert one.deeper is not None
     assert one.deeper.fits(passage("x", "Classes", "Cleric", "Level 2: Channel Divinity"))
     assert not one.deeper.fits(passage("x", "Classes", "Paladin", "Level 3: Channel Divinity"))
     assert not one.deeper.fits(passage("x", "Classes", "Cleric", "Level 5: Sear Undead"))
+
+
+def test_every_title_of_a_named_entrys_steps_is_given_held_or_not() -> None:
+    cleric = passage(CLERIC, "Classes", "Cleric", "Cleric Features")
+    held = passage("You have learned to cast spells.", "Classes", "Cleric", "Level 1: Spellcasting")
+    assert stepped([cleric, held], ["Cleric"], 12) == (
+        "Spellcasting",
+        "Divine Order",
+        "Channel Divinity",
+        "Cleric Subclass",
+    )
+    assert stepped([cleric, held], ["Cleric"], 2) == ("Spellcasting", "Divine Order")
+    assert stepped([cleric], ["Wizard"], 12) == stepped([cleric], [], 12) == ()
+
+
+def test_an_entry_has_a_name_when_its_own_title_is_just_that() -> None:
+    assert same_name(passage("x", "Rules Glossary", "Expertise"), "expertise")
+    assert same_name(passage("x", "Rules Glossary", "Prone [Condition]"), "Prone")
+    assert not same_name(passage("x", "Classes", "Rogue", "Level 1: Expertise"), "Expertise")
+    assert not same_name(passage("x", "Expertise", "Notes"), "Expertise")
+    assert not same_name(passage("x"), "Expertise")
+
+
+@pytest.mark.parametrize(
+    ("title", "kind"),
+    [
+        ("Choose a Background", "background"),
+        ("Step 1: Choose Class", "class"),
+        ("Pick Your Playbook", "playbook"),
+        ("Passo 2: Escolha uma Ocupação", "ocupacao"),
+        ("Escolha os seus Talentos", "talentos"),
+        ("2. Choose a Class", "class"),
+        ("Step 2. Choose a Class", "class"),
+        ("Etapa 3 \u2013 Escolha sua Origem", "origem"),
+        ("4) Pick an Ancestry", "ancestry"),
+        ("Choose", ""),
+        ("Chosen Ones", ""),
+        ("Background", ""),
+        ("How the players choose a background", ""),
+        ("Choose a place where the whole party may rest", ""),
+    ],
+)
+def test_the_title_of_a_choice_says_what_is_chosen(title: str, kind: str) -> None:
+    assert chosen(passage("x", "Creation", title)) == kind
+    assert chosen(passage("x")) == ""
+
+
+# Two games' choices: the step that asks, and the table that names the options under the title of that kind of thing.
+BACKGROUND = passage("Choose your character's background.", "Creation", "Choose a Background")
+BACKGROUNDS = passage(
+    "Ability | Background\nStrength | Soldier\nWisdom | Acolyte, Sage", "Creation", "Ability Scores and Backgrounds"
+)
+OCCUPATION = passage("Anote a ocupação.", "Criação", "Passo 2: Escolha uma Ocupação")
+OCCUPATIONS = passage("Antiquário | 30-70\nJornalista | 9-30", "Criação", "Tabela de Ocupações e Renda")
+
+
+def test_the_options_of_a_choice_are_read_in_the_column_that_names_them() -> None:
+    ((kind, options),) = choices([BACKGROUND, BACKGROUNDS], 12)
+    assert "backgrounds" in kind
+    # The column of the backgrounds, not the one of the abilities, and no heading.
+    assert options == ("Soldier", "Acolyte", "Sage")
+    assert choices([BACKGROUND, BACKGROUNDS], 2)[0][1] == ("Soldier", "Acolyte")
+    # The piece of the table after a page has no headings of its own.
+    rest = passage("Charisma | Entertainer", *BACKGROUNDS.section_path)
+    assert choices([BACKGROUND, BACKGROUNDS, rest], 12)[0][1] == ("Soldier", "Acolyte", "Sage", "Entertainer")
+    # With no step that asks, or no table of that thing, there is nothing to look for.
+    assert choices([BACKGROUNDS], 12) == choices([BACKGROUND], 12) == choices([], 12) == ()
+    assert choices([OCCUPATION, BACKGROUNDS], 12) == ()
+    # With no heading that names them, the first column.
+    ((kind, options),) = choices([OCCUPATION, OCCUPATIONS], 12)
+    assert kind[0] == "ocupacao"
+    assert options == ("Antiquário", "Jornalista")
+
+
+def test_the_other_columns_of_a_table_take_no_options_place() -> None:
+    names = ("Antiquarian", "Artist", "Journalist", "Nurse")
+    rows = "\n".join(f"{name} | Appraise, History, Library Use, Spot Hidden | 30" for name in names)
+    table = passage(f"Occupation | Skills | Credit\n{rows}", "Creation", "Sample Occupations")
+    step = passage("Pick one.", "Creation", "Step 3: Choose an Occupation")
+    assert choices([step, table], 4)[0][1] == names
+
+
+@pytest.mark.parametrize(
+    ("step", "title"),
+    [
+        ("Choose an Ancestry", "Ancestries"),
+        ("Choose a Class", "Classes"),
+        ("Escolha os seus Talentos", "Talento"),
+        ("Escolha uma Origem", "Origens"),
+        ("Choose Feats", "Feat"),
+    ],
+)
+def test_a_choice_and_its_table_may_say_one_thing_or_several(step: str, title: str) -> None:
+    table = passage("Alfa | 1\nBeta | 2", "Creation", f"{title}")
+    assert [options for _, options in choices([passage("x", "Creation", step), table], 12)] == [("Alfa", "Beta")]
+
+
+def test_what_holds_a_named_entry_is_told_apart_from_the_rest_of_the_book() -> None:
+    cleric = passage("x", "Core Rules", "Classes", "Cleric", "Cleric Features")
+    assert beside([cleric], ["Cleric"]) == {"classes", "cleric"}
+    assert beside([cleric], ["Wizard"]) == beside([passage("x", "Cleric")], ["Cleric"]) == frozenset()
+
+
+def test_a_choice_the_turn_holds_an_option_of_is_not_searched() -> None:
+    sage = passage("Feat: Magic Initiate", "Origins", "Character Backgrounds", "Sage")
+    assert choices([BACKGROUND, BACKGROUNDS, sage], 12) == ()
+    # A title that only begins like an option is no entry of it.
+    parts = passage("Each one lists three.", "Origins", "Character Backgrounds", "Sage Advice")
+    assert len(choices([BACKGROUND, BACKGROUNDS, parts], 12)) == 1
+
+
+def test_a_draft_searches_the_options_of_an_open_choice(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[answer.Pass] = []
+    monkeypatch.setattr(
+        draft.DraftJob, "first_sources", lambda *_args: search.Sources([BACKGROUND, BACKGROUNDS, OCCUPATION])
+    )
+
+    def further(_self: Any, _job: Any, _checked: Any, held: Any, passes: Any, _log: Any, *, seconds: float) -> Any:
+        assert seconds > 0
+        asked.extend(passes)
+        return held
+
+    monkeypatch.setattr(draft.DraftJob, "further", further)
+    job: Any = draft.DraftJob.__new__(draft.DraftJob)
+    job.plan = plan.SearchPlan()
+    none: Any = None
+    job.sources(none, none, none)
+    (one,) = [item for item in asked if item.query.startswith("background: ")]
+    assert one.deeper is not None
+    assert one.deeper.sure == 0
+    assert one.deeper.fits(passage("x", "Origins", "Character Backgrounds", "Soldier"))
+    assert not one.deeper.fits(passage("x", "Monsters", "Soldier"))
+    assert not one.deeper.fits(passage("x", "Origins", "Character Backgrounds", "Parts of a Background"))
+
+
+def test_the_parts_of_what_the_request_names_are_searched_before_the_open_choices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    many = [
+        item
+        for kind in ("Origin", "Style", "Talent", "Language", "Faith")
+        for item in (
+            passage("Pick one.", "Creation", f"Choose a {kind}"),
+            passage(f"{kind} | Cost\nAlfa{kind} | 1", "Creation", f"{kind}s"),
+        )
+    ]
+    found = [*many, passage(CLERIC, "Classes", "Cleric", "Cleric Features")]
+    groups: list[tuple[list[str], float]] = []
+    monkeypatch.setattr(draft.DraftJob, "first_sources", lambda *_args: search.Sources(found))
+
+    def further(_self: Any, _job: Any, _checked: Any, held: Any, passes: Any, _log: Any, *, seconds: float) -> Any:
+        groups.append(([item.query for item in passes], seconds))
+        return held
+
+    monkeypatch.setattr(draft.DraftJob, "further", further)
+    job: Any = draft.DraftJob.__new__(draft.DraftJob)
+    job.plan = plan.SearchPlan(("Cleric",))
+    none: Any = None
+    job.sources(none, none, none)
+    _, (parts, parts_seconds), (rest, rest_seconds), _ = groups
+    assert [query.split(":")[0] for query in parts] == ["Cleric"]
+    # With a time of its own, and few choices: each is one more search.
+    assert (parts_seconds, rest_seconds) == (answer.NAMES_SECONDS, draft.TABLES_SECONDS)
+    assert rest[: draft.CHOICE_PASSES] == ["origin: AlfaOrigin", "style: AlfaStyle", "talent: AlfaTalent"]
+    assert len(rest) == draft.CHOICE_PASSES + 1

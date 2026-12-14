@@ -223,6 +223,29 @@ for a question and a draft (`search.find_sources`):
   checks, which read records and no passage. `test.question` hands over different passages but asks for no section.
 - Tests: `tests/test_sections.py`.
 
+## A further pass compares the tiers
+
+Each tier ranks its own passages, and a fused score only says a rank, so a book that holds nothing on a query has a first
+passage too. Beside a rulebook, a history book of the campaign gave about 80 of the 245 passages of a character sheet, and
+next to none was cited (QA of 2026-12-14). So a further pass that takes passages on their rank (`search.find_guidance`: a
+guidance query, a planned query) asks Qdrant once more per tier for the cosine similarity of the passages it found
+(`PassageStore.similarities`), which does compare, and keeps on rank only those with at least half the similarity of the
+best of every tier (`NEAR_SHARE`).
+
+- **Still kept, however far:** what the pass looks for with its condition (`Deeper.fits`: a name, a table), a passage
+  still being indexed, which has no vector yet, and everything when only one tier has sources or the comparison fails
+  (`retrieval.near_unavailable`).
+- **Not compared:** the request's own search (`find_sources`), and the passes that take nothing on rank (a name, a
+  pointer, a table's titles).
+- **A similarity, not a place among the nearest.** Places run out: with the 24 nearest of every tier, 5 of 8 house rules
+  were left beside a rulebook uploaded twice. A share of the best similarity does not count copies.
+- Tried on the SRD beside Portuguese history books (2026-12-14), first 4 passages of each tier. On the 36 queries it was
+  chosen with: 88 of 88 of the rulebook's kept, 9 of 88 of the unrelated book's, 8 of 8 house rules. On 32 others: 54 of
+  64, 6 of 64 and 8 of 8; the 10 lost were all matches on a lone letter. From a share of 0.55 house rules began to go.
+  Another embedding model needs the share tried again.
+- `retrieval.guidance_done` carries `far`, the count of found passages left out that way, and `nearSeconds`.
+- Tests: `tests/test_search.py`.
+
 ## Reading passages by id
 
 The route exists from backend contract 1.8.0.

@@ -316,6 +316,30 @@ class PassageStore:
             for point in answer.points
         ]
 
+    def similarities(
+        self, owner: str, sources: Sequence[str], dense: Sequence[float], ids: Sequence[str]
+    ) -> dict[str, float]:
+        """The cosine similarity to the question of each of these passages that the owner's sources hold. A fused score
+        only says a rank; this compares with that of a passage another search of the same question found. Nothing, and
+        no call, without a source or an id."""
+        if not sources or not ids:
+            return {}
+        allowed = _sources_filter(owner, sources)
+        wanted = models.Filter(must=[allowed, models.HasIdCondition(has_id=list(ids))])
+        try:
+            answer = self.client.query_points(
+                COLLECTION,
+                query=list(dense),
+                using=DENSE,
+                query_filter=wanted,
+                limit=len(ids),
+                with_payload=False,
+                with_vectors=False,
+            )
+        except (ApiException, httpx.HTTPError, ValueError) as error:
+            raise StoreFailed from error
+        return {str(point.id): float(point.score) for point in answer.points}
+
     def count(self, owner: str, source: str) -> int:
         """How many points the owner's source has."""
         try:

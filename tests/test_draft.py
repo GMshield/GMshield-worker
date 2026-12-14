@@ -1826,6 +1826,25 @@ def test_a_planned_search_for_a_table_takes_it_wherever_the_book_filed_it(
     assert kept == {queries[0]: (True, False), queries[1]: (False, False)}
 
 
+def test_a_planned_search_keeps_the_steps_that_ask_for_a_choice(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[answer.Pass] = []
+    monkeypatch.setattr(draft.DraftJob, "first_sources", lambda *_args: search.Sources([]))
+
+    def further(_self: Any, _job: Any, _checked: Any, held: Any, passes: Any, _log: Any, **_options: Any) -> Any:
+        asked.extend(passes)
+        return held
+
+    monkeypatch.setattr(draft.DraftJob, "further", further)
+    made: Any = draft.DraftJob.__new__(draft.DraftJob)
+    made.plan = plan.SearchPlan(searches=("origins",))
+    none: Any = None
+    made.sources(none, none, none)
+    (one,) = [item for item in asked if item.query == "origins"]
+    assert one.deeper is not None
+    assert one.deeper.fits(search.Handed("a", "system", 1, "Pick one.", ["Steps", "Choose an Origin"]))
+    assert not one.deeper.fits(search.Handed("b", "system", 1, "Origins shape a hero.", ["Steps", "Origins"]))
+
+
 def test_a_draft_may_write_twice_what_an_answer_may(
     stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1848,14 +1867,24 @@ def test_a_sheet_is_filled_in_whole_and_names_what_is_left_and_an_encounter_keep
         "never one value for skills of different attributes",
         "each feature, trait and talent with what it does, in a sentence, not only its name",
         "leave out a part that only another game has",
-        "never a value that still waits for a bonus you know",
-        "choose one whose own description a source of the user's message holds",
-        "each one whose own entry a source of the user's message holds",
+        "never a formula nor a value that still waits for a bonus you know, save what waits for such a roll",
+        "each bonus has one value, the one the sheet states, in every sum that uses it",
+        "what doubles or raises a number is already in the number you write",
+        # The choice is always made; a description only says which option to prefer.
+        "Make every choice that the game asks for and the request leaves open, before you work out any number",
+        "among the options that suit it one that a source of the user's message describes",
+        "choose one that a source names, and only when none names one leave that choice to the GM",
+        "a sheet never goes out without its attributes while a source says how to set them",
+        "A choice you can make and a sum you can work out never go in that line",
+        "choose them among the creatures whose own entry a source of the user's message holds",
+        "never leave the allies out, nor say that you did not find them, while a source holds the entry of any "
+        "creature that could stand beside it",
         "use the ready set of values that the sources offer",
         "roll each with the method the sources give",
         "'Falta preencher: ...' in Portuguese, 'Still to fill in: ...' in English",
-        "what is the GM's or the player's to choose, what depends on rolls whose result you do not see, and, last, "
-        "each weapon of the sheet that has no damage on it and each feature that has only its name",
+        "the character's name when the request gives none, what depends on rolls whose result you do not see, a choice "
+        "of a kind that no source names an option of, and, last, each weapon of the sheet that has no damage on it and "
+        "each feature that has only its name",
         "each weapon on the sheet with its bonus or chance to hit, its damage and its range when it has one",
         "the character's better one where they allow a choice",
         "For a character beyond the starting point (a higher level, rank or experience), apply what every step up to "
