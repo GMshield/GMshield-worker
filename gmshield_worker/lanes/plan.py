@@ -34,7 +34,7 @@ from gmshield_worker.retrieval.keywords import flat
 # The most names and queries a plan keeps, and the longest of each, in code points.
 NAMES_MAX = 6
 NAME_LENGTH = 80
-SEARCHES_MAX = 7
+SEARCHES_MAX = 9
 SEARCH_LENGTH = 200
 # The most names searched alone, the plan's first ones: each is one more search while the GM waits.
 NAME_PASSES = 3

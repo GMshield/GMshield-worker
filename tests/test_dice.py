@@ -83,7 +83,31 @@ def test_it_reads_what_the_dice_roller_reads(text: str, normalised: str) -> None
 )
 def test_it_refuses_what_the_dice_roller_refuses_and_rolls_nothing_for_it(text: str) -> None:
     assert dice.parse(text) is None
-    assert dice.rolled(text, lambda _sides: pytest.fail("nothing is drawn")) is None
+    if text not in SUMMED:
+        assert dice.rolled(text, lambda _sides: pytest.fail("nothing is drawn")) is None
+
+
+# Past the dice roller's hundred dice, the chat still rolls, and shows the total alone.
+SUMMED = ("60d6+41d4", "101d6")
+
+
+@pytest.mark.parametrize(
+    ("formula", "shown"),
+    [
+        ("500d6", "500d6 = 1000"),
+        ("1000d6", "1000d6 = 2000"),
+        ("101d6*2 - 1", "101d6*2-1 = 403"),
+        ("60d6+41d4", "60d6+41d4 = 202"),
+        ("100d6kh100", "100d6 (" + ", ".join(["2"] * 100) + ") = 200"),
+        ("1001d6", None),
+        ("600d6+401d6", None),
+        ("9999d6", None),
+        # A die that does not count would be hidden in a total alone.
+        ("101d6kh99", None),
+    ],
+)
+def test_hundreds_of_dice_are_rolled_and_only_their_total_is_shown(formula: str, shown: str | None) -> None:
+    assert dice.rolled(formula, lambda _sides: 1) == shown
 
 
 @pytest.mark.parametrize(
@@ -149,10 +173,10 @@ def test_the_marker_becomes_its_roll_once_however_the_stream_is_cut() -> None:
 
 
 def test_a_formula_nothing_is_rolled_for_stays_as_text_and_is_no_roll() -> None:
-    # "500d6" was shown with no result under a line that said the application had rolled it (2026-12-14).
-    assert shown("Dano: [[roll:500d6]]", roll=dice.rolled) == ("Dano: 500d6", 0)
-    text, rolls = shown("[[roll:500d6]] [[roll:1d4]]", roll=dice.rolled)
-    assert re.fullmatch(r"500d6 1d4 = [1-4]", text) is not None
+    # A formula past the limits was shown under a line that said the application had rolled it (2026-12-14).
+    assert shown("Dano: [[roll:5000d6]]", roll=dice.rolled) == ("Dano: 5000d6", 0)
+    text, rolls = shown("[[roll:5000d6]] [[roll:1d4]]", roll=dice.rolled)
+    assert re.fullmatch(r"5000d6 1d4 = [1-4]", text) is not None
     assert rolls == 1
 
 
@@ -249,7 +273,9 @@ def test_the_prompts_leave_every_roll_to_the_application(prompt: str) -> None:
         "Write the marker only when the request asks for a roll",
         "use its result and do not roll again",
         "When only some of the dice count, write right after them kh and how many of the highest to keep",
-        "One marker rolls at most 100 dice",
+        "One marker rolls at most 1000 dice",
+        "When you roll an attack and its damage and the sources give a rule for a critical hit, add a line that says "
+        "which die results make one and what to add then, with the extra dice already rolled in a marker of their own",
     ):
         assert rule in answer.DICE_RULE, rule
     assert prompt.split(answer.DICE_RULE)[1][0].isupper()
@@ -257,4 +283,4 @@ def test_the_prompts_leave_every_roll_to_the_application(prompt: str) -> None:
     examples = re.findall(r"\[\[roll:([^\]<]+)\]\]", answer.DICE_RULE)
     assert examples == ["1d20+2", "4d6kh3"]
     assert all(dice.parse(example) is not None for example in examples)
-    assert dice.MAX_DICE == 100
+    assert dice.SUMMED_DICE == 1000

@@ -1794,6 +1794,13 @@ def test_a_sheet_is_filled_in_whole_and_names_what_is_left_and_an_encounter_keep
         "use the ready set of scores that the sources offer",
         "roll each with the method the sources give",
         "'Falta preencher: ...' in Portuguese, 'Still to fill in: ...' in English",
+        "only what is the GM's or the player's to choose, and what depends on rolls whose result you do not see",
+        "write in the sheet instead what they let you work out: the armor class from the armor and the shield",
+        "When a source of the user's message gives the numbers or a table of examples for something the draft holds",
+        "never say that the GM must set or add what a source of the message gives",
+        "make the allies creatures of other kinds that suit it",
+        "how many items of each rarity",
+        "name each item with its rarity instead of leaving the choice to the GM",
         "give every kind of creature in it the statistics of its own entry in the sources, the last kind as whole as "
         "the first",
         "follow what the sources advise on the number of creatures and on weak ones",
