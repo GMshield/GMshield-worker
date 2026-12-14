@@ -124,6 +124,12 @@ What the GM said is marked (backend contract 1.38.0; see [The own-content mark](
 which tells the backend that the answer holds the GM's own content: an answer with no source cited is then shown,
 not replaced by "the sources say nothing". An answer whose model wrote no such marker is as before.
 
+A draft of the conversation is the one earlier answer that may be repeated (QA of 2026-12-14: asked which skills a
+character had, the assistant said it did not find two that its own sheet named). When the question asks about content
+an earlier answer wrote for the GM (a sheet, a creature, an encounter), `HISTORY_RULE` asks for what the latest such
+draft holds, in the same `[[tier:own]]` paragraph, said to be the draft's, with no marker of a source, and never "not
+found". What a rule or a book says still comes only from the sources.
+
 The fake model cuts every `<earlier-turn>` out of the user turn before reading directives and ids, so an earlier
 question or answer can neither trigger a `fake:` directive nor be cited. `answer.started` logs `history` (a
 count). Deploy order: the backend (a 1.15 worker ignores `history`), then this worker (its minimum backend
@@ -463,7 +469,8 @@ with the fit rules (instructions only, no scale and no digit): for a loot or enc
 items the sources tie to a creature of that strength, an encounter's difficulty in the system's own label by its own
 rule for the `<party>` (when the sources give each difficulty as an amount, the lowest one whose amount the sum does not
 pass; loot may also follow the party's level, when the sources tie items to it), a plain warning right after the heading when the encounter is beyond the hardest difficulty
-the sources give that party, one sentence and no label when no guidance was found, and a last "Base do ajuste" /
+the sources give that party, every kind of creature with its own statistics, the sources' advice on the number of
+creatures, the amounts of the sources' treasure rule, one sentence and no label when no guidance was found, and a last "Base do ajuste" /
 "Basis of the fit" section (the creature, the party's size and level or "não definido", the guidance's `[[id]]`).
 `DraftJob.sources` runs two more `rank_tiers` passes after the draft's own search (`search.find_guidance` with each of
 the fixed bilingual `draft.GUIDANCE_QUERIES`, an encounter's difficulty and the magic items a level or a creature suits, at most
@@ -483,11 +490,18 @@ the part of the application the GM is in (`questions`, `rules`, `stories`, `char
 `encounters`; an area this worker does not know reads as none). One
 `structured_call` of the claim's model decides what the request is (`INTENT_MAX_TOKENS` 900,
 `INTENT_TIMEOUT_SECONDS` 10; schema `turn_intent`: `kind`, `question` or `draft`, and the
-[search plan](#the-search-plan), `names` and `searches`; system message `INTENT_PROMPT`,
+[search plan](#the-search-plan), `names` and `searches`, and the reply's `language`; system message `INTENT_PROMPT`,
 instructions only; the area's description, the GM's requests before the last turn (questions only, each cut to 400
 code points, no answer), the conversation's last turn with the first 600 code points of its answer, and the
 request in the user turn, as data). A call that is refused, truncated, unavailable, invalid or that
-raises gives `question`.
+raises gives `question`. One exception: Azure's prompt filter blocks this small call when the request is pasted content
+with a planted order (`model.question_flagged`), and the content was then answered, not drafted (QA of 2026-12-14). In
+a creation assistant such a request with no question mark is a `draft` (`stated_content`, the tie rule below). The call
+is not retried, and the draft's own call goes through the same filter.
+
+`language` is `pt`, `en` or `other`: the language the reply must be written in. It only picks one of the worker's own
+sentences (`answer.LANGUAGE_RULES`), which then ends the system message of the answer or the draft; `other`, or anything
+else, adds none. An English request had been answered in Portuguese now and then.
 
 What the decision counts as a `draft`, in any area: a request to create, write, generate, build, design, adapt or
 change content; a request to add, define, record, register, note, keep or save content, also worded as a polite
@@ -529,7 +543,8 @@ therefore also holds a plan of what to search for (`lanes/plan.py`), with no fur
   text does not hold yet are added in brackets to what is searched, the question or its standalone query
   (`with_names`), for a question and for a draft. A text the embedder then refuses as too long is searched as written.
 - `searches`: for a draft only, one short query for each part of the content a book describes in a place of its own (a
-  class's basic traits, its features by level, a species, a background, each creature of an encounter). Each is one more
+  class's basic traits, its features by level, a species, a background, the ways to generate ability scores, each
+  creature of an encounter, the advice on how many creatures it holds). Each is one more
   `search.find_guidance` pass after the guidance ones, none started past 6 s (`draft.PLANNED_SECONDS`), its passages
   with their whole sections ([whole sections](retrieval.md#different-passages-and-whole-sections), at most 8,000 code
   points added per query). Of each tier it takes the first 4 passages, then, further down the ranking, those in a
@@ -546,7 +561,7 @@ own limit. One that fails is logged (`answer.names_unavailable`, `draft.guidance
 
 The plan only steers the search. Nothing of it is written in a prompt, shown to the GM or logged (`turn.decided` has the
 counts `names` and `searches`), so an answer still rests on the passages alone, and the names come from the model
-without opening the closed scope. It is checked and trusted in nothing: at most 6 names of 80 code points and 6 queries
+without opening the closed scope. It is checked and trusted in nothing: at most 6 names of 80 code points and 7 queries
 of 200; an entry that is no text, blank, too long or repeated is left out; a decision that fell back has none. A job of
 kind `question.answer` or `content.draft` has no plan. The fake model answers an empty one, or the parts of a request's
 `fake:names a | b` and `fake:searches a | b` lines.
@@ -559,6 +574,13 @@ statistics and abilities still come only from the sources or the GM; a source is
 for; nothing comes from a published setting the library does not hold; what was invented has no marker and is listed
 under a closing heading ("Inventado nesta história" / "Invented in this story"). Every other area stays closed: the GM's
 own content and the sources.
+
+### A character sheet
+
+`DRAFT_PROMPT` asks for every part of a sheet that the sources let the model work out: ability scores with their
+modifiers, hit points, armor class, attacks, each skill with its own bonus, and what each feature does. With no scores
+in the request it takes the ready set the sources offer and says the GM may change it; asked to roll them, it rolls each
+by the sources' method. A last line names the parts still to fill in ("Falta preencher" / "Still to fill in").
 
 ### What the search did not find
 
@@ -576,10 +598,13 @@ result:
 
 - **The marker.** `DICE_RULE` asks for `[[roll:<formula>]]` where a result belongs, only when the request asks for a
   roll. `CitationMarkers(roll=dice.rolled)` replaces it while the text streams: `[[roll:2d6+3]]` becomes
-  `2d6+3 (4, 5) = 12`, display text like any other, with no further model call and no tool. A text that is no formula is
-  shown as it was written, with nothing rolled.
+  `2d6+3 (4, 5) = 12`, display text like any other, with no further model call and no tool. A text that is no formula, or one
+  past the limits (more than 100 dice), is shown as it was written: nothing is rolled, and it counts as no roll.
 - **The rules** (`dice.py`) are the dice roller's: the frontend's `src/dice.ts` defines them, the backend's
   `DiceFormula` copies them, and the same formulas test the three. Each die comes from `secrets.randbelow`.
+- **Dice that do not count** are this module's alone: `4d6kh3` adds the highest three of four dice and `2d20kl1` takes
+  the lower of two, shown as `4d6 (3, 2, 2, 5 → 3, 2, 5) = 10`. Without it, "the best three of 4d6" added all four
+  (2026-12-14).
 - **What it does not do.** The model writes before it knows a result, so it cannot say whether an attack hit or which
   row of a table came up: it gives the number to reach, or the rows with their ranges.
 - **Not silent.** A roll has no source to cite, and an answer with no reference is hidden. When an attempt rolled and its
