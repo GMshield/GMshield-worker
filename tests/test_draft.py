@@ -1783,3 +1783,20 @@ def test_a_draft_says_what_it_did_not_find_once_and_only_about_what_was_asked_fo
     # A part kept from an earlier draft whose source did not come back is kept, with nothing said of the sources.
     assert "A part that no source of this message supports stays in the draft as it was" in draft.DRAFT_HISTORY_RULE
     assert "never say that it was not found" in draft.DRAFT_HISTORY_RULE
+
+
+def test_a_sheet_is_filled_in_whole_and_names_what_is_left_and_an_encounter_keeps_every_creatures_statistics() -> None:
+    prompt = draft.DRAFT_PROMPT
+    for said in (
+        "fill in every part of a sheet that the game system has and the sources let you work out",
+        "never one bonus for skills of different abilities",
+        "each feature, trait and feat with what it does, in a sentence, not only its name",
+        "use the ready set of scores that the sources offer",
+        "roll each with the method the sources give",
+        "'Falta preencher: ...' in Portuguese, 'Still to fill in: ...' in English",
+        "give every kind of creature in it the statistics of its own entry in the sources, the last kind as whole as "
+        "the first",
+        "follow what the sources advise on the number of creatures and on weak ones",
+        "Keep the amounts the sources' treasure rule gives",
+    ):
+        assert said in prompt, said

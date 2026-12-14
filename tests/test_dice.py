@@ -77,11 +77,13 @@ def test_it_reads_what_the_dice_roller_reads(text: str, normalised: str) -> None
         *("1d6+1000*1000*500+1000*1000*500", "2d6+1001", "02d6", "2d06", "2d6+03", "1d20d6", "2x6", "1e2d6"),
         *("2d6 3", "\uff11d6", "1d10 0", "1 2d6", "2d6+1 0", "1 d12", "1d 12", "\t1 d 12\n", "2 d6", "2d 6+3"),
         "2d6\u0085",
+        # Dice kept: at least one, at most those rolled, with nothing between the parts.
+        *("4d6kh0", "4d6kh5", "4d6k", "4d6kx3", "4d6kh", "4d6 kh3", "4d6kh03", "kh3", "4d6dl1", "4kh3", "4d6kh3kh2"),
     ],
 )
 def test_it_refuses_what_the_dice_roller_refuses_and_rolls_nothing_for_it(text: str) -> None:
     assert dice.parse(text) is None
-    assert dice.rolled(text, lambda _sides: pytest.fail("nothing is drawn")) == text
+    assert dice.rolled(text, lambda _sides: pytest.fail("nothing is drawn")) is None
 
 
 @pytest.mark.parametrize(
@@ -94,6 +96,15 @@ def test_it_refuses_what_the_dice_roller_refuses_and_rolls_nothing_for_it(text: 
         ("1d8+2d6", [5, 3, 4], "1d8+2d6 (1d8: 5 · 2d6: 3, 4) = 12"),
         ("2d6*3-1d4*2+5", [1, 2, 4], "2d6*3-1d4*2+5 (2d6: 1, 2 · 1d4: 4) = 6"),
         ("1d4-10", [1], "1d4-10 (1) = -9"),
+        # The case of 2026-12-14: the lowest die was added too, 12 for 10.
+        ("4d6kh3", [3, 2, 2, 5], "4d6 (3, 2, 2, 5 → 3, 2, 5) = 10"),
+        ("4D6K3", [1, 6, 6, 6], "4d6 (1, 6, 6, 6 → 6, 6, 6) = 18"),
+        ("2d20kh1 + 5", [4, 17], "2d20+5 (4, 17 → 17) = 22"),
+        ("2d20kl1+5", [4, 17], "2d20+5 (4, 17 → 4) = 9"),
+        ("3d6kl2", [2, 2, 2], "3d6 (2, 2, 2 → 2, 2) = 4"),
+        ("4d6kh4", [3, 2, 2, 5], "4d6 (3, 2, 2, 5) = 12"),
+        ("1d20kh1", [13], "1d20 = 13"),
+        ("1d4+4d6kh3*2", [1, 1, 2, 3, 4], "1d4+4d6*2 (1d4: 1 · 4d6: 1, 2, 3, 4 → 2, 3, 4) = 19"),
     ],
 )
 def test_a_roll_shows_its_formula_each_die_and_the_total(formula: str, draws: list[int], shown: str) -> None:
@@ -111,7 +122,7 @@ def test_each_die_is_drawn_among_its_own_sides_and_gives_every_face() -> None:
 
     assert dice.rolled("2d6+1d20", highest) == "2d6+1d20 (2d6: 6, 6 · 1d20: 20) = 32"
     assert asked == [6, 6, 20]
-    faces = {int(dice.rolled("1d4").rpartition(" = ")[2]) for _ in range(400)}
+    faces = {int(str(dice.rolled("1d4")).rpartition(" = ")[2]) for _ in range(400)}
     assert faces == {1, 2, 3, 4}
 
 
@@ -135,6 +146,14 @@ def test_the_marker_becomes_its_roll_once_however_the_stream_is_cut() -> None:
     for first in range(len(text) + 1):
         for second in (first, min(first + 7, len(text))):
             assert shown(text, (first, second), roll=lambda formula: f"<{formula}>") == (expected, 3)
+
+
+def test_a_formula_nothing_is_rolled_for_stays_as_text_and_is_no_roll() -> None:
+    # "500d6" was shown with no result under a line that said the application had rolled it (2026-12-14).
+    assert shown("Dano: [[roll:500d6]]", roll=dice.rolled) == ("Dano: 500d6", 0)
+    text, rolls = shown("[[roll:500d6]] [[roll:1d4]]", roll=dice.rolled)
+    assert re.fullmatch(r"500d6 1d4 = [1-4]", text) is not None
+    assert rolls == 1
 
 
 def test_without_a_roll_the_marker_is_text_and_one_that_never_closes_rolls_nothing() -> None:
@@ -229,9 +248,13 @@ def test_the_prompts_leave_every_roll_to_the_application(prompt: str) -> None:
         "never write a number as if it were one",
         "Write the marker only when the request asks for a roll",
         "use its result and do not roll again",
+        "When only some of the dice count, write right after them kh and how many of the highest to keep",
+        "One marker rolls at most 100 dice",
     ):
         assert rule in answer.DICE_RULE, rule
     assert prompt.split(answer.DICE_RULE)[1][0].isupper()
-    # The example is a formula that reads.
-    (example,) = re.findall(r"\[\[roll:([^\]<]+)\]\]", answer.DICE_RULE)
-    assert dice.parse(example) is not None
+    # Its examples are formulas that read, and its limit is the one the code holds.
+    examples = re.findall(r"\[\[roll:([^\]<]+)\]\]", answer.DICE_RULE)
+    assert examples == ["1d20+2", "4d6kh3"]
+    assert all(dice.parse(example) is not None for example in examples)
+    assert dice.MAX_DICE == 100

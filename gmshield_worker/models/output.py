@@ -172,13 +172,13 @@ def new_call_id() -> str:
 class CitationMarkers:
     """Removes `[[<passage id>]]` and `[[tier:<word>]]` markers from streamed text and turns the given ids into
     citations and the given tiers into tier marks. With a `roll`, a `[[roll:<formula>]]` becomes the text it gives for
-    that formula; `rolls` counts them.
+    that formula; `rolls` counts them. A formula it gives nothing for is left as its text, and is no roll.
 
     The display offset runs across every call of one answer, so a graph that calls the model again after a tool keeps
     counting where the last call stopped.
     """
 
-    def __init__(self, given: Iterable[str] = (), *, roll: Callable[[str], str] | None = None) -> None:
+    def __init__(self, given: Iterable[str] = (), *, roll: Callable[[str], str | None] | None = None) -> None:
         self._roll = roll
         self.rolls = 0
         self._given: dict[str, str] = {}
@@ -243,8 +243,9 @@ class CitationMarkers:
                 continue
             formula = _ROLL_MARKER.fullmatch(inside) if close >= 0 and self._roll is not None else None
             if formula is not None and self._roll is not None:
-                plain.append(self._roll(formula.group(1)))
-                self.rolls += 1
+                result = self._roll(formula.group(1))
+                plain.append(formula.group(1) if result is None else result)
+                self.rolls += result is not None
                 position = close + len(CLOSE)
                 continue
             # Not a marker: the first bracket is text, and the scan goes on from the second.

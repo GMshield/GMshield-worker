@@ -435,6 +435,7 @@ def fake_intent(text: str) -> dict[str, Any]:
         "kind": "draft" if wanted or stated else "question",
         "names": _listed(_NAMES_LINE, asked),
         "searches": _listed(_SEARCHES_LINE, asked),
+        "language": "other",
     }
 
 
