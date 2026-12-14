@@ -43,7 +43,7 @@ TITLE_WORDS = 6
 # How many titles of a table one search asks for: with more, the passages that share a word with several come first.
 LISTED_TOGETHER = 4
 _STEP = re.compile(r"(\d{1,2})(?:st|nd|rd|th|º|ª|°)?", re.ASCII | re.IGNORECASE)
-_PARTS = re.compile(r"[,;/]\s*|\s*\n\s*")
+_PARTS = re.compile(r"[,;/\n]")
 
 _QUOTES = '"“”«»'
 _SEE = r"(?:see|see also|veja|veja também|ver|ver também|vide|consulte)"
@@ -133,7 +133,7 @@ def _named(cell: str) -> Iterator[str]:
     """The titles a cell lists, "Ritual Adept" and "Arcane Recovery" of "Ritual Adept, Arcane Recovery": a few words
     that begin with a capital letter and hold no digit (a bonus, a die, an amount)."""
     for part in _PARTS.split(cell):
-        title = _ASIDE.sub("", part.strip(" .*"))
+        title = _ASIDE.sub("", part.strip().strip(" .*"))
         short = 3 <= len(title) <= TITLE_LENGTH and len(title.split()) <= TITLE_WORDS
         if short and title[0].isupper() and not any(letter.isdigit() for letter in title):
             yield title

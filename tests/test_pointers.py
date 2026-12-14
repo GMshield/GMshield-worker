@@ -176,6 +176,14 @@ def test_no_other_table_is_one_of_steps(text: str) -> None:
     assert listed([passage(text, "Classes", "Cleric")], ["Cleric"], 12) == ()
 
 
+def test_the_titles_of_a_cell_are_split_whatever_space_is_around_them() -> None:
+    gap = " " * 5000
+    text = f"1 | Ritual Adept ,\tArcane Recovery\n2 | Scholar;{gap}Field Study\n3 | Deep{gap}/ Wide"
+    assert listed([passage(text, "Classes", "Cleric")], ["Cleric"], 12) == (
+        ("Cleric", ("Ritual Adept", "Arcane Recovery", "Scholar", "Field Study", "Deep", "Wide")),
+    )
+
+
 def test_a_draft_searches_what_the_table_of_a_named_entry_lists(monkeypatch: pytest.MonkeyPatch) -> None:
     found = [passage(CLERIC, "Classes", "Cleric", "Cleric Features")]
     asked: list[answer.Pass] = []
