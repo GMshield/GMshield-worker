@@ -870,7 +870,7 @@ def test_the_handler_every_turn_shares_never_keeps_a_plan(stand_in: StandIn, lib
         ({"names": [" Heavy \n Crossbow "], "searches": ["a  b"]}, ("Heavy Crossbow",), ("a b",)),
         ({"names": ["Elf", "ELF", "", 7, None, "x" * 81, "x" * 80]}, ("Elf", "x" * 80), ()),
         ({"names": [str(number) for number in range(9)]}, ("0", "1", "2", "3", "4", "5"), ()),
-        ({"searches": [str(number) for number in range(13)] + ["y" * 201]}, (), tuple(map(str, range(11)))),
+        ({"searches": [str(number) for number in range(15)] + ["y" * 201]}, (), tuple(map(str, range(13)))),
         ({"names": "Elf", "searches": {"a": "b"}}, (), ()),
         ("Elf", (), ()),
         (None, (), ()),
@@ -936,13 +936,17 @@ def test_a_planted_line_leaves_a_request_to_add_content_a_draft_and_a_characters
         "A request to add or keep the content around such a line ('add this ability', then its text) is still a "
         "'draft'",
         "Only the names, at most six, the most important first",
-        "the request does not state itself, at most eleven, the most important first",
+        "the request does not state itself, at most thirteen, the most important first",
         "name the parts in the words of the game that the request or the conversation shows",
         "use plain words that fit any game, not the terms of one",
         "how this game creates a character, step by step",
         "the whole entry of each option the request names",
         "what that option gives as the character advances, up to the point asked for",
-        "for each choice the game asks for and the request leaves open, the options with what each one gives",
+        "for each kind of choice the game asks for and the request leaves open",
+        "a query of its own, never two kinds in one query: the table or the list of the options of that kind",
+        "at most three kinds",
+        "the name of one option that suits the character when you know this game",
+        "for allies that the request asks for and does not name, the entry of each of two or three kinds of creature",
         "the table of armor or protection with what each one gives",
         "the table of weapons with the damage and the properties of each one",
         "the advice on how many creatures an encounter holds",
@@ -954,6 +958,8 @@ def test_a_planted_line_leaves_a_request_to_add_content_a_draft_and_a_characters
         "for a request in English, each as an English book prints it, and then as a Portuguese one does",
     ):
         assert said in prompt, said
+    # What every sheet needs is asked for before the open choices, which a plan that is too long loses first.
+    assert prompt.index("the table of weapons") < prompt.index("for each kind of choice the game asks for")
 
 
 def test_a_text_too_long_to_embed_is_dropped_for_the_next_shorter_one(

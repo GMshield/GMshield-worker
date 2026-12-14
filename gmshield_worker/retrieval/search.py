@@ -113,11 +113,15 @@ found, one more `rank_tiers` pass over the same input (the same scope, under the
 of the request, at most `GUIDANCE_LIMIT` passages per tier, no records and no term resolution (the backend resolves the
 turn's own question, never this query). The ids it finds that were not handed already are read in one more call to
 `POST …/passages` and merged into the passages, each tier's after that tier's (`retrieval.guidance_done` carries the
-counts and the added ids). The query is the caller's; nothing here works out what guidance means. A pass may also look
-further down its ranking with a condition (`Deeper`): the first `sure` of a tier are taken as they are, then only those
-that fit, up to `most`. A search for a name takes none on rank alone, so that a library without that thing adds nothing
-(a history book used to fill a monster question's room); a planned search looks past its first ones for more of what
-it is about (a class's features lie far down the list of a search for that class).
+counts and the added ids). With more than one tier, such a pass takes a passage on its rank only when its similarity to
+the query is at least `NEAR_SHARE` of the best of every tier (`far` counts the others): each tier ranks its own
+passages, so a book that holds nothing on the query has a first passage too. A passage still being indexed has no vector
+and is never far, and a comparison that fails leaves none far (`retrieval.near_unavailable`). The query is the caller's;
+nothing here works out what guidance means. A pass may also look further down its ranking with a condition (`Deeper`):
+the first `sure` of a tier are taken as they are, then only those that fit, up to `most`. A search for a name takes none
+on rank alone, so that a library without that thing adds nothing (a history book used to fill a monster question's
+room); a planned search looks past its first ones for more of what it is about (a class's features lie far down the list
+of a search for that class).
 
 Failures (`SearchFailed`): Ollama `retrieval.embedding_unavailable` and Qdrant `retrieval.store_unavailable`, both
 retryable (nothing has been sent yet); a question the model refuses as too long `retrieval.question_too_long`; a refusal
@@ -222,6 +226,12 @@ GUIDANCE_LIMIT = LIMIT // 2
 # The most text the sections of one such pass may add (a query of the turn's search plan), in code points: one section
 # as the backend cuts it, so a draft with every planned query adds a bounded text.
 GUIDANCE_SECTION_BUDGET = sections.SECTION_BUDGET // 3
+# What share of the best similarity of every tier a passage needs to be kept on its rank alone (`_far`). Tried on
+# 2026-12-14 with 36 queries over the SRD and Portuguese history books: at a half, no passage of the right book and none
+# of 8 house rules was lost, and 9 of 88 places still went to the wrong book; from 0.55 house rules began to go.
+NEAR_SHARE = 0.5
+# The line of that comparison when it failed; the pass goes on with all that its searches found.
+NEAR_UNAVAILABLE = "retrieval.near_unavailable"
 # Story 4.6: the line of a term resolution that gave nothing to use (timeout, refusal, failure, an older backend).
 TERMS_UNAVAILABLE = "answer.terms_unavailable"
 # Story 5.5 part A: the line of an overriding artifact's read that failed; the records then answer without the mark.
@@ -912,6 +922,8 @@ class Ranked:
     skipped: int
     timings: _Timings | None
     terms: ResolvedTerms = NO_TERMS_RESOLVED
+    # The indexed passages that are far from the question beside another tier's (`_far`); none unless asked for.
+    far: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1059,6 +1071,57 @@ def _keyword_vectors(tiers: list[TierScope], keywords: str, token_key: bytes) ->
     return vectors
 
 
+def _far(
+    store: PassageStore,
+    found: Sequence[tuple[TierScope, list[Found]]],
+    checked: QuestionInput,
+    dense: list[float],
+    *,
+    timings: _Timings,
+    log: TraceLog,
+) -> frozenset[str]:
+    """Of the passages each tier's search found, those far from the question beside the best of every tier: under
+    `NEAR_SHARE` of its similarity. A tier's own ranking always has a first passage, whether or not the tier holds
+    anything on the question: a history book filled a third of every character sheet's sources (QA of 2026-12-14). The
+    similarity and not a place among the nearest, because places run out: beside a rulebook uploaded twice, a GM's house
+    rule lost its own. With one tier there is nothing to compare, and none is far; nor when the comparison fails, which
+    only sharpens what the searches found."""
+    if len(found) < 2:
+        return frozenset()
+    near: dict[str, float] = {}
+    try:
+        for tier, items in found:
+            ids = [item.passage_id for item in items]
+            near |= store.similarities(tier.owner_or(checked.owner), tier.sources, dense, ids)
+    except StoreFailed:
+        log.warn(NEAR_UNAVAILABLE)
+        return frozenset()
+    finally:
+        timings.lap("nearSeconds")
+    least = NEAR_SHARE * max(near.values(), default=0.0)
+    return frozenset(passage_id for passage_id, similarity in near.items() if similarity < least)
+
+
+def _read_tiers_pending(
+    job: ClaimedJob,
+    checked: QuestionInput,
+    tiers: Sequence[TierScope],
+    *,
+    kinds: Kinds,
+    reader: PassageReader,
+    clock: Callable[[], float],
+) -> dict[str, PendingRead]:
+    """Step 4's read of each tier's pending passages (`read_pending`); none with a record-type filter, or for a question
+    with no term."""
+    capped = [(tier.tier, list(tier.pending[:MAX_PENDING])) for tier in tiers if tier.pending]
+    terms = question_terms(checked.question)
+    if kinds.record_type is not None or not capped or not terms:
+        return {}
+    return read_pending(
+        reader, job, capped, terms=terms, clock=clock, budget=PENDING_BUDGET_SECONDS, page=PAGE, parallel=PARALLEL
+    )
+
+
 def rank_tiers(
     job: ClaimedJob,
     checked: QuestionInput,
@@ -1073,12 +1136,14 @@ def rank_tiers(
     records: int = 0,
     resolver: TermResolver | None = None,
     terms_budget: float = TERMS_BUDGET_SECONDS,
+    compared: bool = False,
 ) -> Ranked:
     """Steps 1 to 4 of the module: each tier with sources searched in Qdrant (`limit` points of the `kinds` it may
     answer) and its pending passages ranked, fused into at most `limit` ids per tier with their scores. No passage text
     is read but the pending passages' (to rank them); with a record-type filter no pending passage is read at all.
     With `records` above 0 (step 6), each tier is also searched for at most that many record points. With a `resolver`
-    (an answer, step 7), the question's terms are resolved alongside the embedding, within `terms_budget` seconds."""
+    (an answer, step 7), the question's terms are resolved alongside the embedding, within `terms_budget` seconds.
+    When `compared` (a further pass), the found passages that are far from the question are named too (`_far`)."""
     job_id = str(job.job_id)
     searched = [tier for tier in checked.tiers if tier.sources]
     if not searched:
@@ -1116,24 +1181,11 @@ def rank_tiers(
                     )
                     found_records[tier.tier] = tuple(item.passage_id for item in hits)
                 timings.lap("searchSeconds")
+            far = _far(store, found, checked, dense, timings=timings, log=log) if compared else frozenset()
     except StoreFailed as error:
         raise SearchFailed(STORE_UNAVAILABLE, retry=True) from error
-    capped = [
-        (tier.tier, list(tier.pending[:MAX_PENDING])) for tier, _ in found if tier.pending and kinds.record_type is None
-    ]
-    terms = question_terms(checked.question)
-    read: dict[str, PendingRead] = {}
-    if capped and terms:
-        read = read_pending(
-            reader,
-            job,
-            capped,
-            terms=terms,
-            clock=clock,
-            budget=PENDING_BUDGET_SECONDS,
-            page=PAGE,
-            parallel=PARALLEL,
-        )
+    read = _read_tiers_pending(job, checked, [tier for tier, _ in found], kinds=kinds, reader=reader, clock=clock)
+    if read:
         timings.lap("pendingSeconds")
     weights = rarity(item for tier_read in read.values() for item in tier_read.passages)
     ranked: list[TierRanking] = []
@@ -1155,7 +1207,7 @@ def rank_tiers(
         )
     if read:
         timings.lap("rankSeconds")
-    return Ranked(ranked, len(searched), fetched, skipped, timings, resolved)
+    return Ranked(ranked, len(searched), fetched, skipped, timings, resolved, far)
 
 
 def find_passages(
@@ -1268,8 +1320,9 @@ def find_guidance(
     read in one call and placed after the last passage of its tier, the tiers kept in the backend's order; the records
     are unchanged. With a `section_reader` (a query of the turn's search plan, `lanes.plan`: a creature's entry, a
     class), the passages it adds come with the rest of their sections too, within `GUIDANCE_SECTION_BUDGET`. With
-    `deeper`, what it keeps of each tier is that condition's and not the first `GUIDANCE_LIMIT`. Raises `SearchFailed`
-    as `find_sources` does."""
+    `deeper`, what it keeps of each tier is that condition's and not the first `GUIDANCE_LIMIT`. Either way a passage is
+    kept on its rank alone only when it is not far from the query beside the best passage of every tier (`_far`).
+    Raises `SearchFailed` as `find_sources` does."""
     job_id = str(job.job_id)
     ranked = rank_tiers(
         job,
@@ -1280,18 +1333,19 @@ def find_guidance(
         log=log,
         clock=clock,
         limit=GUIDANCE_LIMIT if deeper is None else CANDIDATES,
+        compared=deeper is None or deeper.sure > 0,
     )
     have = {item.passage_id for item in found.passages}
     tiers: dict[str, str] = {}
     for ranking in ranked.tiers:
         for passage_id in ranking.ids:
-            if passage_id not in have:
+            if passage_id not in have and (deeper is not None or passage_id not in ranked.far):
                 tiers.setdefault(passage_id, ranking.tier)
     added: list[Handed] = []
     if tiers or deeper is not None:
         read = read_passages(reader, job, list(tiers), tiers) if tiers else []
         if deeper is not None:
-            read = _deeper(ranked.tiers, read, found.passages, deeper)
+            read = _deeper(ranked.tiers, read, found.passages, deeper, ranked.far)
         if section_reader is not None:
             read = sections.whole_sections(
                 section_reader,
@@ -1318,6 +1372,7 @@ def find_guidance(
         jobId=job_id,
         tiers=ranked.searched,
         found=sum(len(ranking.ids) for ranking in ranked.tiers),
+        far=sum(passage_id in ranked.far for ranking in ranked.tiers for passage_id in ranking.ids),
         added=len(added),
         ids=[item.passage_id for item in added],
         pendingFetched=ranked.fetched,
@@ -1328,10 +1383,14 @@ def find_guidance(
 
 
 def _deeper(
-    ranked: Sequence[TierRanking], read: Sequence[ReadPassage], held: Sequence[Handed], deeper: Deeper
+    ranked: Sequence[TierRanking],
+    read: Sequence[ReadPassage],
+    held: Sequence[Handed],
+    deeper: Deeper,
+    far: frozenset[str] = frozenset(),
 ) -> list[ReadPassage]:
     """The passages a pass keeps, in rank order, tier by tier, as `Deeper` says: of `read`, and of `held`, those handed
-    over already (the caller adds none twice)."""
+    over already (the caller adds none twice). One of `far` is kept only when it fits, never on its rank."""
     by_id = {item.passage_id: item for item in read}
     for one in held:
         by_id[one.passage_id] = ReadPassage(one.passage_id, one.tier, one.page, one.text, one.section_path)
@@ -1343,7 +1402,7 @@ def _deeper(
             item = by_id.get(passage_id)
             if taken == deeper.most:
                 break
-            if item is None or (taken >= deeper.sure and not deeper.fits(item)):
+            if item is None or ((taken >= deeper.sure or passage_id in far) and not deeper.fits(item)):
                 continue
             text = flat(item.text)
             if text in texts:
