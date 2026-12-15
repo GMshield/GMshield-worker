@@ -204,9 +204,10 @@ def _worked_out(node: ast.expr) -> int:
 
 def summed(text: str) -> str | None:
     """The result of a sum the model wrote (`[[sum:...]]`): whole numbers joined by `+`, `-` or `*`, with brackets, as
-    arithmetic reads them: "8+3+2" is "13" and "10+2+4*(6+2)" is "44". A `+` before it asks for the result's sign as
-    well, as a bonus is written: "+3+2" is "+5" and "+1-2" is "-1". None for a text that is no such sum, a number of
-    more than four digits, or a total past a billion either way."""
+    arithmetic reads them: "8+3+2" is "13" and "10+2+4*(6+2)" is "44". A sign before its first number asks for the
+    result's sign as well, as a bonus is written: "+3+2" is "+5", "+1-2" is "-1" and "-1+2" is "+1" (a bonus of -1
+    and +2 was shown as "1", QA of 2026-12-15). None for a text that is no such sum, a number of more than four
+    digits, or a total past a billion either way."""
     plain = text.translate(_MINUS).strip()
     numbers = _SUM_NUMBER.findall(plain)
     if not _SUM_TEXT.fullmatch(plain) or not numbers or any(len(one) > _SUM_DIGITS for one in numbers):
@@ -215,7 +216,7 @@ def summed(text: str) -> str | None:
         total = _worked_out(ast.parse(plain, mode="eval").body)
     except SyntaxError, ValueError, RecursionError:
         return None
-    return f"{total:+d}" if plain.startswith("+") else str(total)
+    return f"{total:+d}" if plain.startswith(("+", "-")) else str(total)
 
 
 def new_call_id() -> str:

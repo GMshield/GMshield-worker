@@ -446,9 +446,14 @@ def test_the_opening_is_the_entrys_own_text_and_the_sections_right_below_it() ->
 # ---- a question searched again in the section of its best passage (QA of 2026-12-15: the founding of a university)
 
 
-def test_a_question_is_searched_again_in_the_section_of_its_best_passage(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_question_is_searched_again_in_the_sections_of_its_best_passages(monkeypatch: pytest.MonkeyPatch) -> None:
     chapter = ("Primeira Época", "O Estudo Geral em Lisboa")
-    found = [passage("Em 1307 foi transferida.", *chapter), passage("Outra.", "Capitulo V")]
+    found = [
+        passage("Em 1307 foi transferida.", *chapter),
+        passage("Em 1338 voltou.", *chapter),
+        passage("Outra.", "Capitulo V"),
+        passage("Mais uma.", "Capitulo VI"),
+    ]
     asked: list[answer.Pass] = []
     monkeypatch.setattr(answer.AnswerJob, "first_sources", lambda *_args: search.Sources(found))
 
@@ -464,8 +469,10 @@ def test_a_question_is_searched_again_in_the_section_of_its_best_passage(monkeyp
     checked: Any = type("Checked", (), {"question": "quem fundou a universidade?"})()
     none: Any = None
     job.sources(none, checked, none)
-    name, first = asked
+    name, first, second = asked
     assert first.query == "quem fundou a universidade? O Estudo Geral em Lisboa"
+    # The second section is the next one, not a second passage of the first.
+    assert second.query == "quem fundou a universidade? Capitulo V"
     assert not first.whole
     assert first.deeper is not None
     assert (first.deeper.sure, first.deeper.most) == (0, answer.SECTION_PASSAGES)
@@ -473,6 +480,28 @@ def test_a_question_is_searched_again_in_the_section_of_its_best_passage(monkeyp
     assert not first.deeper.fits(passage("x", *chapter, "Notas"))
     assert not first.deeper.fits(passage("x", "Capitulo V"))
     assert name.query == "Coimbra"
+
+
+def test_the_best_sections_are_the_first_different_ones_of_each_tier() -> None:
+    def placed(tier: str, *path: str) -> search.Handed:
+        return search.Handed(f"id-{tier}-{len(path)}", tier, 1, "x", list(path))
+
+    found = [
+        placed("campaign", "Rezdes de contradictas:"),
+        placed("campaign", "REZDES DE CONTRADICTAS:"),
+        placed("campaign"),
+        placed("campaign", "O Estudo Geral em Lisboa"),
+        placed("campaign", "Capitulo V"),
+        placed("system", "Classes", "Cleric"),
+    ]
+    assert answer.SECTION_SEEDS == 2
+    assert answer.best_sections(found) == [
+        ["Rezdes de contradictas:"],
+        ["O Estudo Geral em Lisboa"],
+        ["Classes", "Cleric"],
+    ]
+    assert answer.best_sections(found, 1) == [["Rezdes de contradictas:"], ["Classes", "Cleric"]]
+    assert answer.best_sections([]) == []
 
 
 def test_a_question_that_found_nothing_has_no_section_to_search_again(monkeypatch: pytest.MonkeyPatch) -> None:
