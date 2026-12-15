@@ -63,8 +63,9 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from gmshield_worker.backend.client import ClaimedJob, Outcome
 from gmshield_worker.lanes.answer import DOCUMENTS_CLOSE, DOCUMENTS_OPEN, LANGUAGE_RULES, AnswerJob
 from gmshield_worker.lanes.draft import AREA_LABEL as PROPOSAL_AREA_LABEL
-from gmshield_worker.lanes.draft import DraftJob
+from gmshield_worker.lanes.draft import LEADS, DraftJob
 from gmshield_worker.lanes.plan import NO_PLAN, SearchPlan, checked_plan
+from gmshield_worker.lanes.pointers import entries
 from gmshield_worker.lanes.summary import summary_block
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models.chat import chat_model
@@ -72,6 +73,7 @@ from gmshield_worker.models.output import QUESTION_FLAGGED, Usage, new_call_id
 from gmshield_worker.models.providers import ProviderUnavailable
 from gmshield_worker.models.structured import structured_call
 from gmshield_worker.retrieval import search
+from gmshield_worker.retrieval.chapters import Seed
 
 KIND = "conversation.turn"
 UNIT = "worker.turn"
@@ -357,28 +359,33 @@ class AreaDraftJob(DraftJob):
 
     def sources(self, job: ClaimedJob, checked: search.QuestionInput, log: TraceLog) -> search.Sources:
         """The draft's sources (`lanes.draft.DraftJob.sources`), then, in an area with a chapter query
-        (`AREA_CHAPTERS`), what they lack of the whole chapter of that query's best passage (`search.find_chapter`,
-        contract 1.42.0). Last, so that the chapter changes none of the passes that what was found leads to (the choices
-        of a class, the entries it points to): it only adds. A chapter search that fails leaves the sources as they
-        were."""
+        (`AREA_CHAPTERS`), what they lack of whole chapters (contract 1.42.0, `search.with_chapters`), in one call: the
+        chapter of that query's best passage (`search.best_seed`: a book's character creation), then the whole entry of
+        each name of the plan that is the title of an entry the sources hold parts of (`lanes.pointers.entries`,
+        `search.entry_seeds`: a class, a species, a background), at most `draft.LEADS`. Last, so that the chapters
+        change none of the passes that what was found leads to (the choices of a class, the entries it points to): they
+        only add. A chapter query whose search fails still leaves the entries; chapters that cannot be read leave the
+        sources as they were."""
         found = super().sources(job, checked, log)
         if not self.chapter_query:
             return found
+        seeds: list[Seed] = []
         try:
-            return search.find_chapter(
+            seed = search.best_seed(
                 job,
                 checked,
                 self.chapter_query,
-                found,
                 embedder=self.embedder,
                 stores=self.stores,
                 reader=self.api,
-                chapter_reader=self.api,
                 log=log,
             )
         except search.SearchFailed as failed:
             log.warn(self.further_failed, jobId=str(job.job_id), code=failed.code, retry=failed.retry)
-            return found
+        else:
+            seeds += [seed] if seed is not None else []
+        seeds += search.entry_seeds(found.passages, entries(found.passages, self.plan.names, LEADS))
+        return search.with_chapters(job, found, seeds, chapter_reader=self.api, log=log)
 
     def proposal_area(self) -> str:
         """The area's description, only for an area that has a draft rule (a creation assistant)."""
