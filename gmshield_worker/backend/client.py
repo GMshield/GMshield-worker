@@ -30,6 +30,7 @@ from gmshield_worker.backend.generated.api.contract import get_internal_contract
 from gmshield_worker.backend.generated.api.jobs import (
     claim_job,
     post_job_events,
+    read_job_passage_chapters,
     read_job_passage_sections,
     read_job_passages,
     read_job_records,
@@ -50,6 +51,8 @@ from gmshield_worker.backend.generated.models import (
     JobOutcome,
     JobOutcomeResult,
     JobPassage,
+    JobPassageChapters,
+    JobPassageChaptersRequest,
     JobPassages,
     JobPassageSections,
     JobPassagesRequest,
@@ -266,6 +269,17 @@ class SectionsAnswer:
 
 
 @dataclass(frozen=True)
+class ChaptersAnswer:
+    """What `POST .../passages/chapters` answered: one chapter per id, in the order asked, each a `ReadSection` (the
+    passage's id and the chapter's passages in reading order, its own among them), when it is a 200, else the problem's
+    code (a backend before contract 1.42.0 has no such route: 404)."""
+
+    status: int
+    chapters: list[ReadSection] | None = None
+    code: str | None = None
+
+
+@dataclass(frozen=True)
 class RecordField:
     """One field of a record the backend served: library data, never an instruction. Never printed."""
 
@@ -458,6 +472,28 @@ class JobsApi:
                 ],
             )
         return SectionsAnswer(status=int(response.status_code), code=_code(parsed))
+
+    def passage_chapters(self, job: ClaimedJob, ids: list[str]) -> ChaptersAnswer:
+        """`POST /internal/v1/jobs/{id}/claims/{claimId}/passages/chapters` (contract 1.42.0): the chapter each of these
+        passages (1 to 4 ids) belongs to, within the job's scope, under the claim's grant."""
+        with self._client(job.trace_id) as client:
+            response = read_job_passage_chapters.sync_detailed(
+                job.job_id,
+                job.claim_id,
+                client=client,
+                body=JobPassageChaptersRequest(ids=[UUID(passage_id) for passage_id in ids]),
+                x_job_grant=job.grant,
+            )
+        parsed = response.parsed
+        if response.status_code == 200 and isinstance(parsed, JobPassageChapters):
+            return ChaptersAnswer(
+                status=200,
+                chapters=[
+                    ReadSection(str(chapter.id), [_read_passage(item) for item in chapter.passages])
+                    for chapter in parsed.chapters
+                ],
+            )
+        return ChaptersAnswer(status=int(response.status_code), code=_code(parsed))
 
     def records(self, job: ClaimedJob, ids: list[str]) -> RecordsAnswer:
         """`POST /internal/v1/jobs/{id}/claims/{claimId}/records` (contract 1.19.0, Story 4.3 part C): the records with
