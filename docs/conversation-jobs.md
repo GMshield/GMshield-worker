@@ -662,10 +662,14 @@ A sheet is made by a procedure that a book gives over several pages, and the dra
 level 2 monk's sources held neither the page of the chapter that turns ability scores into modifiers nor its page on
 health at first level, so the sheet left its five modifiers, its health and its armor class blank (NEW-S5, QA of 2026-12-15). So a draft in Criação de Personagens reads, after all its other searches,
 the whole chapter of what one more query finds best (`turn.AREA_CHAPTERS`, `turn.AreaDraftJob.sources`,
-[a whole chapter](retrieval.md#a-whole-chapter)). The query is plain words in English and Portuguese, "How to create a
+[whole chapters and entries](retrieval.md#whole-chapters-and-entries)). The query is plain words in English and Portuguese, "How to create a
 character, step by step. Como criar um personagem, passo a passo." (`turn.CREATION_QUERY`), no game's heading: on the
 SRD it finds the opening of "Character Creation" first, and a game whose book calls it otherwise is found by the same
-words. The other areas read no chapter. Tests: `tests/test_chapters.py`.
+words. In the same call it reads the whole entry of each name of its plan that is an entry's title, at most 3: a class,
+a species, a background with parts. After the creation chapter was read, a wizard's sheet still lacked what every wizard
+starts with, which its class's entry opens with, and a level 5 cleric's lost its subclass's level 5 spells (tenth rerun,
+QA of 2026-12-15). The book's own headings say what an entry is; no game's word is in the code. The other areas read no
+chapter. Tests: `tests/test_chapters.py`.
 
 ### What the story assistant may invent
 
