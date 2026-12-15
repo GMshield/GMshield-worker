@@ -288,6 +288,57 @@
         "required" : [ "id", "page", "sectionPath", "text", "tier" ],
         "type" : "object"
       },
+      "JobPassageChapter" : {
+        "description" : "The chapter of its material a passage belongs to (contract 1.42.0)",
+        "properties" : {
+          "id" : {
+            "description" : "The id asked",
+            "format" : "uuid",
+            "type" : "string"
+          },
+          "passages" : {
+            "description" : "The chapter's passages, in reading order: neighbours in the material, with no gap, the id's own passage among them",
+            "items" : {
+              "$ref" : "#/components/schemas/JobPassage"
+            },
+            "minItems" : 1,
+            "type" : "array"
+          }
+        },
+        "required" : [ "id", "passages" ],
+        "type" : "object"
+      },
+      "JobPassageChapters" : {
+        "description" : "The chapters of the passages, in the order asked (contract 1.42.0)",
+        "properties" : {
+          "chapters" : {
+            "description" : "One per distinct id asked, in the order asked; two ids of one chapter each carry it",
+            "items" : {
+              "$ref" : "#/components/schemas/JobPassageChapter"
+            },
+            "type" : "array"
+          }
+        },
+        "required" : [ "chapters" ],
+        "type" : "object"
+      },
+      "JobPassageChaptersRequest" : {
+        "description" : "The passages whose chapters to read, by id (contract 1.42.0)",
+        "properties" : {
+          "ids" : {
+            "description" : "1 to 4 passage ids; a repeated id is answered once",
+            "items" : {
+              "format" : "uuid",
+              "type" : "string"
+            },
+            "maxItems" : 4,
+            "minItems" : 1,
+            "type" : "array"
+          }
+        },
+        "required" : [ "ids" ],
+        "type" : "object"
+      },
       "JobPassageSection" : {
         "description" : "The section of its material a passage belongs to (contract 1.39.0)",
         "properties" : {
@@ -579,7 +630,7 @@
   },
   "info" : {
     "title" : "GMshield internal API",
-    "version" : "1.41.0"
+    "version" : "1.42.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -972,6 +1023,70 @@
           }
         },
         "summary" : "Read passages by id within the claimed job's scope, each labelled with its tier (400 request.invalid for a malformed body or an id that is not a UUID, before the grant is checked; 403 job.grant_refused; 400 job.passages_invalid for no id, more than 100 or a null one; 403 job.passages_refused for a job whose kind reads no passage; 404 request.not_found when the job's campaign is gone; 403 scope.passage_refused, with nothing read, when any id is outside the job's scope, whatever the reason)",
+        "tags" : [ "jobs" ]
+      }
+    },
+    "/internal/v1/jobs/{jobId}/claims/{claimId}/passages/chapters" : {
+      "post" : {
+        "operationId" : "readJobPassageChapters",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "jobId",
+          "required" : true,
+          "schema" : {
+            "format" : "uuid",
+            "type" : "string"
+          }
+        }, {
+          "in" : "path",
+          "name" : "claimId",
+          "required" : true,
+          "schema" : {
+            "format" : "uuid",
+            "type" : "string"
+          }
+        }, {
+          "description" : "The claim's grant",
+          "in" : "header",
+          "name" : "X-Job-Grant",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/JobPassageChaptersRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/JobPassageChapters"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Read the chapters these passages belong to, within the claimed job's scope (contract 1.42.0), so that a chapter cut into many passages, such as every step of a book's character creation, is read whole. A passage's chapter is its section as readJobPassageSections finds it, under larger limits: the run of neighbouring passages of its material whose section path starts with a given path, for the largest path that encloses the passage (its own, its parent, up to its first title) whose whole run is at most 40000 code points of text; when even its own path's run is larger (or reaches 160 passages from it), the passage with its nearest neighbours of that path within that limit; a passage with no section path is its own chapter. Each passage is labelled with its tier, as readJobPassages does. 1 to 4 ids, since a chapter is large. The same refusals as readJobPassages (400 request.invalid, 403 job.grant_refused, 400 job.passages_invalid for no id, more than 4 or a null one, 403 job.passages_refused for a job whose kind reads no chapter, library.search among them, 404 request.not_found, 403 scope.passage_refused, with nothing read, when any id is outside the job's scope)",
         "tags" : [ "jobs" ]
       }
     },

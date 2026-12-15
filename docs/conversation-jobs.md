@@ -656,6 +656,17 @@ draft. No model is involved.
 - Library text stays data: a title is in no prompt and no line, and can only have another passage of the same scope read.
 - Tests: `tests/test_pointers.py`.
 
+### The chapter of a character
+
+A sheet is made by a procedure that a book gives over several pages, and the draft's searches find some of them. A
+level 2 monk's sources held neither the page of the chapter that turns ability scores into modifiers nor its page on
+health at first level, so the sheet left its five modifiers, its health and its armor class blank (NEW-S5, QA of 2026-12-15). So a draft in Criação de Personagens reads, after all its other searches,
+the whole chapter of what one more query finds best (`turn.AREA_CHAPTERS`, `turn.AreaDraftJob.sources`,
+[a whole chapter](retrieval.md#a-whole-chapter)). The query is plain words in English and Portuguese, "How to create a
+character, step by step. Como criar um personagem, passo a passo." (`turn.CREATION_QUERY`), no game's heading: on the
+SRD it finds the opening of "Character Creation" first, and a game whose book calls it otherwise is found by the same
+words. The other areas read no chapter. Tests: `tests/test_chapters.py`.
+
 ### What the story assistant may invent
 
 Dalton's decision of 2026-12-13: in Criação de Histórias a draft may invent people, places, events and motives, so a

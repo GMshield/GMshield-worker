@@ -25,7 +25,8 @@ Since Story 2.3 (contract 1.8.0) it serves `POST .../passages` as the backend's 
 `job.passages_invalid`), each a passage of `passages` (`StandInPassage`) whose source is in one of the job input's
 `tiers`, else 403 `scope.passage_refused` with nothing returned; each answered once, in the order asked, labelled
 with the tier whose sources hold it. `passages_status` forces a refusal with `passages_code` instead. Since contract
-1.39.0 it serves `POST .../passages/sections` from `sections`, the sections a test names (404 without them).
+1.39.0 it serves `POST .../passages/sections` from `sections`, the sections a test names (404 without them), and since
+1.42.0 `POST .../passages/chapters` from `chapters` the same way (1 to 4 ids).
 
 Since Story 4.3 part C (contract 1.19.0) it serves `POST .../records` the same way over `records` (`StandInRecord`:
 1 to 100 ids, else 400 `job.records_invalid`; any id not a record of a tier's source 403 `scope.passage_refused`, a
@@ -103,7 +104,7 @@ PIPELINE_VERSION = re.compile(r"[A-Za-z0-9._-]{1,32}")
 CLAIMS = re.compile(r"/internal/v1/jobs/([0-9a-f-]{36})/claims")
 CLAIM_ROUTE = re.compile(
     r"/internal/v1/jobs/([0-9a-f-]{36})/claims/([0-9a-f-]{36})/"
-    r"(renewals|outcome|outputs|passages/sections|passages|records|events|terms)"
+    r"(renewals|outcome|outputs|passages/sections|passages/chapters|passages|records|events|terms)"
 )
 INPUT_ROUTE = re.compile(r"/internal/v1/jobs/([0-9a-f-]{36})/claims/([0-9a-f-]{36})/inputs/([^/]+)")
 
@@ -210,6 +211,10 @@ class StandIn:
     sections: list[list[str]] | None = None
     sections_status: int | None = None
     sections_delay: float = 0.0
+    # Contract 1.42.0: the chapters `POST …/passages/chapters` answers, as `sections` does (1 to 4 ids); None answers
+    # 404, as a backend before 1.42.0 does. `chapters_status` forces a problem.
+    chapters: list[list[str]] | None = None
+    chapters_status: int | None = None
     # Set when the stand-in stops serving: a held-back answer (`terms_delay`) is let go at once, so a long delay never
     # holds up a test's end or the caller's thread that still waits for it.
     released: threading.Event = field(default_factory=threading.Event)
@@ -367,7 +372,7 @@ def _jobs(state: StandIn, path: str, headers: dict[str, str], body: bytes) -> tu
     job = _granted(state, job_id, claim_id, headers.get("x-job-grant"))
     if job is None:
         return problem(403, "job.grant_refused")
-    reads = {"terms": _terms, "passages/sections": _sections}
+    reads = {"terms": _terms, "passages/sections": _sections, "passages/chapters": _chapters}
     if action in reads:
         return reads[action](state, job, body)
     answers = {"outputs": _output, "passages": _passages, "records": _records, "outcome": _outcome, "events": _events}
@@ -412,6 +417,27 @@ def _sections(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
         _, section = _passages(state, job, json.dumps({"ids": ids}).encode())
         found.append({"id": item["id"], "passages": section["passages"]})
     return 200, {"sections": found}
+
+
+def _chapters(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:
+    """`POST …/passages/chapters` (contract 1.42.0): each id's chapter (1 to 4 ids), its passages served as `_passages`
+    serves them, with its refusals."""
+    if state.chapters is None:
+        return problem(404, "request.not_found")
+    if state.chapters_status is not None:
+        return problem(state.chapters_status, "job.passages_refused")
+    ids = json.loads(body).get("ids")
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 4:
+        return problem(400, "job.passages_invalid")
+    status, asked = _passages(state, job, body)
+    if status != 200:
+        return status, asked
+    found = []
+    for item in asked["passages"]:
+        chapter = next((one for one in state.chapters if item["id"] in one), [item["id"]])
+        _, read = _passages(state, job, json.dumps({"ids": chapter}).encode())
+        found.append({"id": item["id"], "passages": read["passages"]})
+    return 200, {"chapters": found}
 
 
 def _passages(state: StandIn, job: StandInJob, body: bytes) -> tuple[int, Any]:

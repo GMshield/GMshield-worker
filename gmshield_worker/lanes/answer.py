@@ -129,6 +129,7 @@ from gmshield_worker.models.output import (
 )
 from gmshield_worker.models.providers import ModelChoice, ProviderUnavailable
 from gmshield_worker.retrieval import search
+from gmshield_worker.retrieval.chapters import ChapterReader
 from gmshield_worker.retrieval.embedding import QUESTION_TOO_LONG, Embedder
 from gmshield_worker.retrieval.indexing import StoreFactory
 from gmshield_worker.retrieval.keywords import flat
@@ -482,10 +483,17 @@ def chosen_pass(kind: Sequence[str], options: Sequence[str]) -> Pass:
 
 
 class AnswerRoutes(
-    search.PassageReader, search.RecordReader, search.TermResolver, SectionReader, EventPoster, Protocol
+    search.PassageReader,
+    search.RecordReader,
+    search.TermResolver,
+    SectionReader,
+    ChapterReader,
+    EventPoster,
+    Protocol,
 ):
     """The internal API routes an answer uses: passages and records by id, the sections of its passages (contract
-    1.39.0), its question's terms (Story 4.6) and event batches (`backend.client.JobsApi`)."""
+    1.39.0) and their chapters (contract 1.42.0, a character creation draft's), its question's terms (Story 4.6) and
+    event batches (`backend.client.JobsApi`)."""
 
 
 def record_block(item: search.HandedRecord, handed: frozenset[str] = frozenset()) -> str:
