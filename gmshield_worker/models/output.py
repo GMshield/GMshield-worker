@@ -112,6 +112,9 @@ _SUM_TEXT = re.compile(r"[\d\s+*()-]+", re.ASCII)
 _SUM_NUMBER = re.compile(r"\d+", re.ASCII)
 _SUM_DIGITS = 4
 _SUM_MOST = 1_000_000_000
+# What parsing or working out a text that is no sum raises. A tuple of its own: Semgrep cannot parse the bare form that
+# the formatter writes for several exceptions in one clause (PEP 758).
+_NO_SUM = (SyntaxError, ValueError, RecursionError)
 _SUM_OPERATORS: dict[type[ast.operator], Callable[[int, int], int]] = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
@@ -213,7 +216,7 @@ def summed(text: str) -> str | None:
         return None
     try:
         total = _worked_out(ast.parse(plain, mode="eval").body)
-    except SyntaxError, ValueError, RecursionError:
+    except _NO_SUM:
         return None
     return f"{total:+d}" if plain.startswith("+") else str(total)
 
