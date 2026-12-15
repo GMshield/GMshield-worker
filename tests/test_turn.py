@@ -951,6 +951,10 @@ def test_a_planted_line_leaves_a_request_to_add_content_a_draft_and_a_characters
         "the table of weapons with the damage and the properties of each one",
         "the advice on how many creatures an encounter holds",
         "what money, equipment and items the game gives or suggests for characters of that level or experience",
+        "the entries of such items themselves",
+        "in a query written in the words with which this game's book opens the entry of such an item",
+        "how the character's health (or wounds, or whatever this game calls it) is worked out at the start and as it "
+        "advances, in a query of its own",
         "the rule that says which dice that roll uses and, for an attack or its damage, the rule on critical hits",
         "readsRoll: true only when the request asks to roll dice now",
         "or when it asks for something to be built on rolled values, such as a character whose attributes are rolled",

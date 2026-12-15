@@ -46,6 +46,23 @@ SECTION_PASSES = (
         "Qual magia lança uma explosão de fogo que atinge todos numa esfera de seis metros de raio?",
         "A Ponte do Enforcado",
     ),
+    # The second best section of a tier (`answer.best_sections`).
+    ("Fire damage", "Flame Tongue"),
+    ("How much does a map of the abandoned mines cost?", "Bag of Holding"),
+    (
+        "Qual magia lança uma explosão de fogo que atinge todos numa esfera de seis metros de raio?",
+        "A Feiticeira do Pântano",
+    ),
+    (
+        "fake:refusal Qual magia lança uma explosão de fogo que atinge todos numa esfera de seis metros de raio?",
+        "Fireball",
+    ),
+    ("fake:search How much does a map of the abandoned mines cost?\nAnd how much does it cost?", "Dancing Sword"),
+    (
+        "fake:search-refusal\n"
+        "Qual magia lança uma explosão de fogo que atinge todos numa esfera de seis metros de raio?",
+        "Fireball",
+    ),
 )
 
 

@@ -494,6 +494,14 @@ as such a rule, named in one line; with none at all, the draft still gives the i
 rarity, value or level the sources give among items whose own entry it holds, and says in one line that they are a
 modest suggestion because the sources tie no treasure to that strength or level.
 
+After that change two loot drafts named the rule (one Common item at levels 2 to 4) and still left the item to the GM:
+no Common item's entry was among their sources, as a search about rarity finds the tables on rarity and not the items
+(QA of 2026-12-15). The plan (`turn.INTENT_PROMPT`) now asks, for special or magic items, for the entries of such items
+themselves, in the words with which the game's book opens such an entry: the model knows the book's form, no form of
+one game is written in the prompt. And the draft never leaves the choice to the GM while a source holds an item's
+entry: with none of the rarity, value or level the rule gives, it chooses the lowest one there is and says in one line
+that it is above what the rule gives.
+
 ## A turn the worker decides on (`conversation.turn`)
 
 The kind (`lanes/turn.py`) comes from a backend at internal contract 1.34.0, with no pipeline or recipe bump. The
@@ -591,16 +599,18 @@ of 200; an entry that is no text, blank, too long or repeated is left out; a dec
 kind `question.answer` or `content.draft` has no plan. The fake model answers an empty one, or the parts of a request's
 `fake:names a | b` and `fake:searches a | b` lines.
 
-### A question searched again in its best section
+### A question searched again in its best sections
 
 A book's words for a thing may not be the question's. "Quem fundou a universidade, em que ano e em qual cidade ela
 começou?" found the chapter on the "Estudo Geral em Lisboa", 60 pages under one title, but not its pages on the
 founding: the book says "Estudo Geral", not "universidade", and the answer said the year and the city were not found
 (QA-B-13, every round since 2026-12-13). The same question followed by that chapter's title finds those pages first.
-So after its own search and its names' (`AnswerJob.sources`), a question is searched once more for each tier, its text
-followed by the innermost title of that tier's best passage, and keeps only passages of that very section, at most 3
-(`answer.section_pass`, `SECTION_PASSAGES`), without the rest of a section that long (pseudo-relevance feedback: the
-first results give the book's own words). A section the turn already holds whole adds nothing. A draft has its own
+So after its own search and its names' (`AnswerJob.sources`), a question is searched again in the sections of its
+best passages: in each tier the first 2 different sections, in rank order (`answer.best_sections`, `SECTION_SEEDS`).
+Each search is its text followed by the section's innermost title, and keeps only passages of that very section, at
+most 3 (`answer.section_pass`, `SECTION_PASSAGES`), without the rest of a section that long (pseudo-relevance
+feedback: the first results give the book's own words). One seed was not enough: after the first release the best
+campaign passage of QA-B-13 was a page headed "Rezdes de contradictas:", and the founding chapter came second. A section the turn already holds whole adds nothing. A draft has its own
 planned searches and does not run it. Tests: `tests/test_pointers.py`; the queries of the answer tests are recorded
 like the others (`tests/retrieval_fixtures.SECTION_PASSES`).
 
@@ -728,8 +738,20 @@ worker does the arithmetic (program-aided, in the manner of PAL):
 
 - **The marker.** `draft.SUM_RULE`, in `DRAFT_PROMPT`, asks for `[[sum:<parts>]]` for every number of a draft worked out
   from others: whole numbers joined by `+`, `-` or `*`, with brackets. `CitationMarkers` replaces it while the text
-  streams (`models.output.summed`): `[[sum:8+3+2]]` becomes `13`, `[[sum:10+2+4*(6+2)]]` becomes `44`, and a leading `+`
-  keeps the sign of a bonus, `[[sum:+1-2]]` becomes `-1`. U+2212 and the en dash count as minus signs.
+  streams (`models.output.summed`): `[[sum:8+3+2]]` becomes `13`, `[[sum:10+2+4*(6+2)]]` becomes `44`, and a sign
+  before the first number keeps the sign of a bonus: `[[sum:+1-2]]` becomes `-1` and `[[sum:-1+2]]` becomes `+1` (it
+  was shown as `1` in three sheets, QA of 2026-12-15). U+2212 and the en dash count as minus signs.
+- **Lists of values.** The rule also names a list of checks, saves or attacks (a character's trained skills, for
+  example): each item gets its own value, never one value for names that do not share it, and none is left for the GM
+  (two sheets left three skill values blank each, QA of 2026-12-15).
+- **Rows up to the character's level.** A table that gives an option's features, spells or powers by level, rank or
+  step gives the character every row up to its own: a level 5 cleric listed only the level 3 row of its domain's
+  spells, though its passage held the level 5 row too (QA of 2026-12-15).
+- **Health has a planned query of its own.** The plan asked for "health, defense and attacks" in one query, which found
+  one of them or another: a wizard's sheet twice had no health, its class giving only the die. The plan now searches
+  how health (or whatever the game calls it) is worked out at the start and as the character advances on its own. A
+  fixed query for it was tried and left out: the words that rank the SRD's tables first are the SRD's ("first level",
+  "by class"), and plain words found them too late.
 - **What is no sum** is shown as it was written: any other character, a number of more than four digits, a power, a
   division, or a total past a billion. It is read with Python's `ast` and only those nodes are worked out: nothing is
   evaluated.

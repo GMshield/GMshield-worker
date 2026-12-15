@@ -1037,6 +1037,8 @@ def test_the_fit_rules_are_instructions_only_with_no_digit_and_open_with_the_fak
         "one or two of the lowest rarity, value or level that the sources give",
         "so they are a modest suggestion for the GM",
         "Never leave out the items the request asks for while a source holds the entry of such an item",
+        "nor leave their choice to the GM",
+        "choose the item of the lowest one that an entry has, and say in one line that it is above what the rule gives",
         "start with the gear, the equipment or the treasure that the sources' own entry of the creature lists",
         "When it is beyond the hardest difficulty the sources give that party, say so plainly in a line of its own "
         "right after the heading",
@@ -1903,6 +1905,8 @@ def test_a_sheet_is_filled_in_whole_and_names_what_is_left_and_an_encounter_keep
         "For a character beyond the starting point (a higher level, rank or experience), apply what every step up to "
         "it gives",
         "list it and count it in the total you state",
+        "A table that gives an option's features, spells or powers by level, rank or step gives the character every "
+        "row up to its own, not only the row of the step where that feature begins",
         "exactly as the line it comes from prints it",
         "take them from the system's entry of that creature, with that entry's marker, and say so in one line",
         "never bring in a named creature of the GM's campaign that the request does not name",

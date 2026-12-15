@@ -157,9 +157,12 @@ SUM_RULE = (
     "total, a number to beat, what doubles or raises a number) as [[sum:<its parts>]]: the whole numbers that make it, "
     "joined by +, - or * and with brackets where they group, each one a number that the draft states or a source "
     "gives, for example [[sum:8+3+2]] or [[sum:10+2+4*(6+2)]]. The application writes the result in its place, so "
-    "write neither the parts nor a result beside it. Begin with + a bonus that is shown with its sign: [[sum:+3+2]]. "
-    "Never leave such a number out, nor write it as a formula with words: each bonus has one value, the one the draft "
-    "states, in every sum that uses it. "
+    "write neither the parts nor a result beside it. Begin a bonus that is shown with its sign with the sign of its "
+    "first number: [[sum:+3+2]], or [[sum:-1+2]] when that number is negative. Never leave such a number out, nor "
+    "write it as a formula with words: each bonus has one value, the one the draft states, in every sum that uses it. "
+    "A list of values that the draft gives (a character's skills, resistances or attacks, for example) holds such "
+    "numbers: give each item its own value, as a sum where it is worked out, never join names under one "
+    "value that they do not all have, and never leave a value for the GM. "
 )
 # Instructions only: library text never goes in here (it comes in the user turn, as data).
 DRAFT_PROMPT = (
@@ -234,6 +237,9 @@ DRAFT_PROMPT = (
     "which you choose, name in one line and add once to the attribute itself, before you work out every number that "
     "depends on it. Where an option you chose gives one more of something (a spell, a skill, a language, an item), "
     "list it and count it in the total you state. "
+    # A level 5 Life cleric listed only the level 3 row of its domain's spells (QA of 2026-12-15).
+    "A table that gives an option's features, spells or powers by level, rank or step gives the character every row "
+    "up to its own, not only the row of the step where that feature begins. "
     "Close the sheet with one line that names the parts still to fill in ('Falta preencher: "
     "...' in Portuguese, 'Still to fill in: ...' in English), when there are any: the character's name when the "
     "request gives none, what depends on rolls whose result you do not see, a choice of a kind that no source names an "
@@ -277,8 +283,9 @@ DRAFT_PROMPT = (
     "the items that the GM's own content names, use only items that "
     "the sources tie to a creature of that strength (its challenge, level or tier, as the system names it) or, when "
     "the sources tie items to the level of the characters instead (a rarity for a level, for example), to the party's "
-    "level, and never an item above what they give. When the request asks for magic items and the sources give both "
-    "such a rule and items that fit it, choose among those items, each with its source's marker. "
+    "level, and never an item above what they give, but as said below. When the request asks for magic items and "
+    "the sources give both such a rule and items that fit it, choose among those items, each with its source's "
+    "marker. "
     # An ogre's loot asked for a magic item: one try used the table of what characters start with at a higher level,
     # the next said that no treasure rule was found and gave none (QA of 2026-12-15).
     "A table that ties a rarity, a value or a number of items to the characters' level for another purpose (what "
@@ -287,7 +294,12 @@ DRAFT_PROMPT = (
     "among the items whose own entry a source holds, one or two of the lowest rarity, value or level that the sources "
     "give, and say in one line that the sources tie no treasure to that strength or level, so they are a modest "
     "suggestion for the GM. Never leave out the items the request asks for while a source holds the entry of such an "
-    "item. Keep the "
+    "item, nor leave their choice to the GM: when no entry in the sources has the rarity, value or level that such a "
+    "rule gives, choose the item of the lowest one that an entry has, and say in one line that it is above what the "
+    "rule gives, for the GM to weigh. "
+    # Two loot drafts named the rule (a Common item at levels 2 to 4) and left the item to the GM, no Common item's
+    # entry being among their sources (QA of 2026-12-15).
+    "Keep the "
     "amounts the sources' treasure rule gives for that creature or that party (how many items of each rarity or value, "
     "how many coins or valuables), name each item with the rarity, value or level the sources give it instead of "
     "leaving the choice to the GM, and when it "

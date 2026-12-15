@@ -96,7 +96,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import ClassVar, Protocol
 from xml.sax.saxutils import escape, quoteattr
@@ -381,22 +381,43 @@ def name_pass(name: str) -> Pass:
     return Pass(name, deeper=search.Deeper(fits, sure=0, most=NAME_PASSAGES))
 
 
-# The most passages that a question's search in the section of its best passage adds (`section_pass`).
+# The most passages that a question's search in the section of one of its best passages adds (`section_pass`).
 SECTION_PASSAGES = 3
+# The sections, in each tier, that a question is searched again in (`best_sections`).
+SECTION_SEEDS = 2
 
 
 def section_pass(question: str, path: Sequence[str]) -> Pass:
-    """The question searched again beside the title of the section of its best passage, keeping only passages of that
-    section (pseudo-relevance feedback). A book's own words for a thing may not be the question's: "quem fundou a
-    universidade" found the chapter on the Estudo Geral, 60 pages under one title, but not its pages on the founding,
-    which the question with that title finds first (QA of 2026-12-15). The passages are added alone, not with the rest
-    of so long a section."""
+    """The question searched again beside the title of the section of one of its best passages (`best_sections`),
+    keeping only passages of that section (pseudo-relevance feedback). A book's own words for a thing may not be the
+    question's: "quem fundou a universidade" found the chapter on the Estudo Geral, 60 pages under one title, but not
+    its pages on the founding, which the question with that title finds first (QA of 2026-12-15). The passages are
+    added alone, not with the rest of so long a section."""
     folded = list(map(flat, path))
 
     def fits(item: search.Placed) -> bool:
         return list(map(flat, item.section_path)) == folded
 
     return Pass(f"{question} {path[-1]}", whole=False, deeper=search.Deeper(fits, sure=0, most=SECTION_PASSAGES))
+
+
+def best_sections(passages: Iterable[search.Handed], most: int = SECTION_SEEDS) -> list[list[str]]:
+    """The sections of the best passages found, tier by tier: in each tier the first `most` different sections, in the
+    order the passages come (each tier's best first). One best passage can come from a section that only shares a word
+    with the question: "quem fundou a universidade" found first a page headed "Rezdes de contradictas:", and its
+    second passage the chapter where the founding is (QA of 2026-12-15)."""
+    seen: dict[str, list[tuple[str, ...]]] = {}
+    sections: list[list[str]] = []
+    for item in passages:
+        if not item.section_path:
+            continue
+        folded = tuple(map(flat, item.section_path))
+        tier = seen.setdefault(item.tier, [])
+        if folded in tier or len(tier) >= most:
+            continue
+        tier.append(folded)
+        sections.append(list(item.section_path))
+    return sections
 
 
 def pointer_pass(title: str) -> Pass:
@@ -621,19 +642,14 @@ class AnswerJob:
 
     def sources(self, job: ClaimedJob, checked: search.QuestionInput, log: TraceLog) -> search.Sources:
         """The passages and records handed to the model: those of the question's own search (`first_sources`), then one
-        more pass for each of the plan's first names (`lanes.plan.name_passes`), one in the section of each tier's best
-        passage (`section_pass`), then for each title that what they found points to (`pointed_sources`), none of a
-        name or a title started past `NAMES_SECONDS`. A draft has further passes of its own
-        (`lanes.draft.DraftJob.sources`)."""
+        more pass for each of the plan's first names (`lanes.plan.name_passes`), one in each section of each tier's
+        best passages (`best_sections`, `section_pass`), then for each title that what they found points to
+        (`pointed_sources`), none of a name or a title started past `NAMES_SECONDS`. A draft has further passes of its
+        own (`lanes.draft.DraftJob.sources`)."""
         found = self.first_sources(job, checked, log)
-        # The passages come tier by tier, each tier's best first.
-        best: dict[str, list[str]] = {}
-        for item in found.passages:
-            if item.section_path:
-                best.setdefault(item.tier, item.section_path)
         passes = [
             *(name_pass(name) for name in name_passes(self.plan.names)),
-            *(section_pass(checked.question, path) for path in best.values()),
+            *(section_pass(checked.question, path) for path in best_sections(found.passages)),
         ]
         found = self.further(job, checked, found, passes, log, seconds=NAMES_SECONDS)
         return self.pointed_sources(job, checked, found, log)

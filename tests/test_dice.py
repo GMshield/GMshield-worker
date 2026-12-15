@@ -197,15 +197,17 @@ def test_without_a_roll_the_marker_is_text_and_one_that_never_closes_rolls_nothi
         (" 10 + 7 ", "17"),
         ("10+2+4*(6+2)", "44"),
         ("2*3*4", "24"),
-        ("-2+5", "3"),
         ("0", "0"),
-        # A bonus keeps its sign.
+        # A bonus keeps its sign, from a first number written with one (+ or -).
         ("+3+2", "+5"),
         ("+1-2", "-1"),
         ("+0", "+0"),
         ("+(3+2)", "+5"),
+        ("-2+5", "+3"),
+        ("-1+2", "+1"),
+        ("-3+2", "-1"),
         # The minus signs a model writes besides the hyphen-minus.
-        ("\u22121+2", "1"),
+        ("\u22121+2", "+1"),
         ("8 \u2013 1", "7"),
     ],
 )
@@ -334,6 +336,10 @@ def test_a_draft_names_the_parts_of_each_sum_and_builds_on_dice_it_was_shown() -
         "as [[sum:<its parts>]]",
         "The application writes the result in its place, so write neither the parts nor a result beside it",
         "Never leave such a number out",
+        "[[sum:-1+2]] when that number is negative",
+        "A list of values that the draft gives (a character's skills, resistances or attacks, for example)",
+        "give each item its own value, as a sum where it is worked out",
+        "never join names under one value that they do not all have, and never leave a value for the GM",
     ):
         assert said in draft.SUM_RULE, said
     assert "When the results are values that the reply goes on to use" in answer.TRAY_RULE
