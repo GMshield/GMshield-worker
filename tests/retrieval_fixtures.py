@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from gmshield_worker.lanes import answer, draft
+from gmshield_worker.lanes import answer, draft, turn
 from gmshield_worker.retrieval import embedding, indexing
 
 FOLDER = Path(__file__).resolve().parent / "fixtures" / "retrieval"
@@ -166,7 +166,9 @@ def inputs() -> list[str]:
     """Every embedding input of the fixtures, in order: each passage's document prompt under its section path, then
     each SRD passage's under its title alone, as a record's is under its name, then each question's query prompt, then
     each library search's query prompt (Story 3.9), then each term pair's question (Story 4.6), then a draft's guidance
-    queries (Story 7.3, `lanes.draft.GUIDANCE_QUERIES`), exactly as the worker sends them."""
+    queries (Story 7.3, `lanes.draft.GUIDANCE_QUERIES`), the question passes in a best passage's section
+    (`lanes.answer.section_pass`) and the chapter queries of the creation areas (`lanes.turn.AREA_CHAPTERS`), exactly as
+    the worker sends them."""
     found = (
         [embedding.embedding_input(item.section, item.text) for item in passages()]
         + [embedding.embedding_input(item.title, item.text) for item in passages() if item.srd]
@@ -175,6 +177,7 @@ def inputs() -> list[str]:
         + [embedding.query_input(item.question) for item in term_pairs()]
         + [embedding.query_input(query) for query in draft.GUIDANCE_QUERIES]
         + [embedding.query_input(answer.section_pass(question, [title]).query) for question, title in SECTION_PASSES]
+        + [embedding.query_input(query) for query in turn.AREA_CHAPTERS.values()]
     )
     return list(dict.fromkeys(found))
 

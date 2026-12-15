@@ -223,6 +223,39 @@ for a question and a draft (`search.find_sources`):
   checks, which read records and no passage. `test.question` hands over different passages but asks for no section.
 - Tests: `tests/test_sections.py`.
 
+## A whole chapter
+
+A whole chapter needs a backend at internal contract 1.42.0; without it a draft works as before. No pipeline version or
+index recipe changes.
+
+A book gives some procedures over several pages, such as how a character is made, step by step, and a draft's
+searches find only some of those pages. A monk's sheet had neither the page that turns ability scores into modifiers nor the one
+on health at first level, so it left its five modifiers and its health blank (NEW-S5, QA of 2026-12-15).
+`retrieval/chapters.py` and `search.find_chapter` read the whole chapter, for a draft of an area that names a chapter
+query ([the chapter of a character](conversation-jobs.md#the-chapter-of-a-character)):
+
+- **The seed** (`search.chapter_seed`). The chapter query is ranked like a further pass (`rank_tiers`, 4 a tier, the
+  tiers compared). Of each tier's first indexed passage that is not far from the query, the one most like it is the
+  seed. A campaign's history book has a first passage for any query, so the tier order alone would read its chapter.
+  With one tier its first passage is the seed; with several that could not be compared, or none found, there is none
+  (`retrieval.chapter_none`).
+- **The chapter.** One call to `POST …/passages/chapters` (`JobsApi.passage_chapters`) with the seed's id. The backend
+  answers its chapter: the neighbours under the largest section path around it that holds at most 40,000 code points,
+  the rule of the sections with a larger limit. The worker works out no chapter itself.
+- **What is added.** The pieces the sources do not hold, by id or by text in the same tier, in reading order, after the
+  passages of their tier, all or none within 40,000 code points (`CHAPTER_BUDGET`). Every piece is an ordinary handed
+  passage, cited as any other.
+- **Last.** The chapter is read after every other search of the draft, so it changes none of the passes that what was
+  found leads to (a class's choices, the entries it points to). It only adds.
+- **Optional.** The call is waited for 2 s at most (`CHAPTER_BUDGET_SECONDS`). A 404 (a backend before 1.42.0), a
+  refusal, a failure, an answer out of the contract or a timeout adds nothing, with one line
+  `retrieval.chapter_unavailable` (`tier`, `reason`, `status`, `chapterSeconds`). A failed search of the chapter query is logged
+  as a further pass's failure. `MINIMUM_BACKEND_CONTRACT_VERSION` stays 1.41.0; the backend and this worker may be
+  deployed in either order.
+- `retrieval.chapter_done` carries the seed's `tier` and counts only: `chapter` (its passages), `added`, `addedText` (code points), `leftOut`
+  and `chapterSeconds`.
+- Tests: `tests/test_chapters.py`; the chapter query is recorded like the others (`tests/retrieval_fixtures.inputs`).
+
 ## A further pass compares the tiers
 
 Each tier ranks its own passages, and a fused score only says a rank, so a book that holds nothing on a query has a first
@@ -264,6 +297,10 @@ From backend contract 1.39.0, `POST …/passages/sections` (`readJobPassageSecti
 the same `{ids}` under the same checks and refusals, and answers `{sections: [{id, passages: [...]}]}`: one entry per
 id, in the order asked, `passages` being the section the id belongs to, in reading order, its own passage included
 ([Different passages and whole sections](#different-passages-and-whole-sections)).
+
+From backend contract 1.42.0, `POST …/passages/chapters` (`readJobPassageChapters`, `JobsApi.passage_chapters`) takes
+1 to 4 ids under the same checks and refusals (400 `job.passages_invalid` for more), and answers
+`{chapters: [{id, passages: [...]}]}` the same way, each entry the id's chapter ([A whole chapter](#a-whole-chapter)).
 
 ## The other tier
 

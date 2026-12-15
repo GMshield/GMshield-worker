@@ -160,7 +160,7 @@ from gmshield_worker.backend.client import (
     TermsAnswer,
 )
 from gmshield_worker.log import TraceLog
-from gmshield_worker.retrieval import sections
+from gmshield_worker.retrieval import chapters, sections
 from gmshield_worker.retrieval.embedding import Embedder, EmbeddingFailed
 from gmshield_worker.retrieval.indexing import StoreFactory, is_record_type
 from gmshield_worker.retrieval.keywords import KEY_BYTES, Sparse, flat, query_vector, tokens
@@ -924,6 +924,9 @@ class Ranked:
     terms: ResolvedTerms = NO_TERMS_RESOLVED
     # The indexed passages that are far from the question beside another tier's (`_far`); none unless asked for.
     far: frozenset[str] = frozenset()
+    # The similarity of each indexed passage found to the question, when it was compared (`_far`): none unless asked
+    # for, and none with one tier or when the comparison failed.
+    near: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1079,15 +1082,16 @@ def _far(
     *,
     timings: _Timings,
     log: TraceLog,
-) -> frozenset[str]:
-    """Of the passages each tier's search found, those far from the question beside the best of every tier: under
+) -> tuple[frozenset[str], dict[str, float]]:
+    """Of the passages each tier's search found, those far from the question beside the best of every tier, and every
+    one's similarity to the question. Far: under
     `NEAR_SHARE` of its similarity. A tier's own ranking always has a first passage, whether or not the tier holds
     anything on the question: a history book filled a third of every character sheet's sources (QA of 2026-12-14). The
     similarity and not a place among the nearest, because places run out: beside a rulebook uploaded twice, a GM's house
     rule lost its own. With one tier there is nothing to compare, and none is far; nor when the comparison fails, which
     only sharpens what the searches found."""
     if len(found) < 2:
-        return frozenset()
+        return frozenset(), {}
     near: dict[str, float] = {}
     try:
         for tier, items in found:
@@ -1095,11 +1099,11 @@ def _far(
             near |= store.similarities(tier.owner_or(checked.owner), tier.sources, dense, ids)
     except StoreFailed:
         log.warn(NEAR_UNAVAILABLE)
-        return frozenset()
+        return frozenset(), {}
     finally:
         timings.lap("nearSeconds")
     least = NEAR_SHARE * max(near.values(), default=0.0)
-    return frozenset(passage_id for passage_id, similarity in near.items() if similarity < least)
+    return frozenset(passage_id for passage_id, similarity in near.items() if similarity < least), near
 
 
 def _read_tiers_pending(
@@ -1181,7 +1185,7 @@ def rank_tiers(
                     )
                     found_records[tier.tier] = tuple(item.passage_id for item in hits)
                 timings.lap("searchSeconds")
-            far = _far(store, found, checked, dense, timings=timings, log=log) if compared else frozenset()
+            far, near = _far(store, found, checked, dense, timings=timings, log=log) if compared else (frozenset(), {})
     except StoreFailed as error:
         raise SearchFailed(STORE_UNAVAILABLE, retry=True) from error
     read = _read_tiers_pending(job, checked, [tier for tier, _ in found], kinds=kinds, reader=reader, clock=clock)
@@ -1207,7 +1211,7 @@ def rank_tiers(
         )
     if read:
         timings.lap("rankSeconds")
-    return Ranked(ranked, len(searched), fetched, skipped, timings, resolved, far)
+    return Ranked(ranked, len(searched), fetched, skipped, timings, resolved, far, near)
 
 
 def find_passages(
@@ -1379,6 +1383,63 @@ def find_guidance(
         pendingSkipped=ranked.skipped,
         **(ranked.timings.spent if ranked.timings is not None else {}),
     )
+    return Sources(passages, found.records)
+
+
+def chapter_seed(ranked: Ranked) -> chapters.Seed | None:
+    """The passage whose chapter a draft reads (`find_chapter`): of each tier's first indexed passage that is not far
+    from the query, the one most like it; with one tier, its first passage. None when no tier found any, or when
+    several did and they could not be compared: a chapter of the wrong book costs more than it gives."""
+    tiers = [ranking for ranking in ranked.tiers if ranking.ids]
+    if len(tiers) == 1 and not ranked.near:
+        return chapters.Seed(tiers[0].ids[0], tiers[0].tier)
+    best: tuple[float, chapters.Seed] | None = None
+    for ranking in tiers:
+        first = next((one for one in ranking.ids if one in ranked.near and one not in ranked.far), None)
+        if first is not None and (best is None or ranked.near[first] > best[0]):
+            best = (ranked.near[first], chapters.Seed(first, ranking.tier))
+    return None if best is None else best[1]
+
+
+def find_chapter(
+    job: ClaimedJob,
+    checked: QuestionInput,
+    query: str,
+    found: Sources,
+    *,
+    embedder: Embedder,
+    stores: StoreFactory,
+    reader: PassageReader,
+    chapter_reader: chapters.ChapterReader,
+    log: TraceLog,
+    clock: Callable[[], float] = time.monotonic,
+    seconds: float = chapters.CHAPTER_BUDGET_SECONDS,
+) -> Sources:
+    """Contract 1.42.0: `found` with the chapter of the passage that `query` finds best (`chapter_seed`, `rank_tiers`
+    over the same scope, its passages compared), each piece the sources lack placed after the last passage of its tier
+    in reading order (`chapters.whole_chapter`); the records are unchanged. Raises `SearchFailed` as `find_sources`
+    does; a chapter that cannot be read leaves `found` as it was."""
+    ranked = rank_tiers(
+        job,
+        dataclasses.replace(checked, question=query),
+        embedder=embedder,
+        stores=stores,
+        reader=reader,
+        log=log,
+        clock=clock,
+        limit=GUIDANCE_LIMIT,
+        compared=True,
+    )
+    seed = chapter_seed(ranked)
+    if seed is None:
+        log.info(chapters.CHAPTER_NONE, jobId=str(job.job_id), tiers=ranked.searched)
+        return found
+    held = [ReadPassage(one.passage_id, one.tier, one.page, one.text, one.section_path) for one in found.passages]
+    pieces = chapters.whole_chapter(chapter_reader, job, seed, held, log=log, seconds=seconds)
+    added = [Handed(one.passage_id, one.tier, one.page, one.text, list(one.section_path)) for one in pieces]
+    order = {tier: index for index, tier in enumerate(TIERS)}
+    # A stable sort: the chapter's pieces come after their tier's passages, in reading order.
+    passages = sorted([*found.passages, *added], key=lambda item: order.get(item.tier, len(TIERS)))
     return Sources(passages, found.records)
 
 
