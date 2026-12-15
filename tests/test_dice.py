@@ -20,7 +20,7 @@ from gmshield_worker import dice
 from gmshield_worker.lanes import answer, draft
 from gmshield_worker.lanes.plan import SearchPlan
 from gmshield_worker.models.fake import FakeChatModel
-from gmshield_worker.models.output import CitationMarkers, TextDelta
+from gmshield_worker.models.output import CitationMarkers, TextDelta, summed
 from tests.conftest import StandIn, log_lines
 from tests.test_answer import claimed, ended_line, every_event, handler, run
 from tests.test_draft import claimed as claimed_draft
@@ -187,6 +187,52 @@ def test_without_a_roll_the_marker_is_text_and_one_that_never_closes_rolls_nothi
     assert shown("a [[roll:1d20", roll=dice.rolled) == ("a [[roll:1d20", 0)
 
 
+# ---- sums: the worker works out a number the model names the parts of (QA of 2026-12-15)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("8+3+2", "13"),
+        (" 10 + 7 ", "17"),
+        ("10+2+4*(6+2)", "44"),
+        ("2*3*4", "24"),
+        ("-2+5", "3"),
+        ("0", "0"),
+        # A bonus keeps its sign.
+        ("+3+2", "+5"),
+        ("+1-2", "-1"),
+        ("+0", "+0"),
+        ("+(3+2)", "+5"),
+        # The minus signs a model writes besides the hyphen-minus.
+        ("\u22121+2", "1"),
+        ("8 \u2013 1", "7"),
+    ],
+)
+def test_a_sum_is_worked_out_as_arithmetic_reads_it(text: str, expected: str) -> None:
+    assert summed(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "+", "1+", "()", "8 + mod", "3d6", "2**8", "1/2", "12345+1", "9999*9999*9999", "1e3", "__import__", "1;2"],
+)
+def test_anything_but_a_sum_of_whole_numbers_is_no_sum(text: str) -> None:
+    assert summed(text) is None
+
+
+def test_the_sum_marker_becomes_its_result_however_the_stream_is_cut() -> None:
+    text = "PV: [[sum:8+2]], CD [[SUM: 8 + 3 + 2 ]], ataque [[sum:+3+2]]; [[sum:8 + mod]] [[sum:]]"
+    expected = "PV: 10, CD 13, ataque +5; 8 + mod [[sum:]]"
+    for first in range(len(text) + 1):
+        for second in (first, min(first + 5, len(text))):
+            assert shown(text, (first, second)) == (expected, 0)
+
+
+def test_a_sum_that_never_closes_is_text() -> None:
+    assert shown("PV: [[sum:8+2") == ("PV: [[sum:8+2", 0)
+
+
 # ---- a whole answer, a whole draft
 
 
@@ -265,6 +311,37 @@ def test_a_draft_rolls_too_and_an_answer_with_no_roll_has_no_mark(
     assert ended == [1, 0]
 
 
+def test_a_draft_shows_the_result_of_each_sum_and_no_roll_mark(
+    stand_in: StandIn, lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = writing("## Teodoro\n\n- Pontos de vida: [[sum:8+2]]\n- CD: [[sum:8+3+2]]\n- Ataque: [[sum:+2+2]]")
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
+    base = handler(stand_in, lib)
+    job = claimed_draft(stand_in, "crie um clérigo de nível 1 chamado Teodoro", NO_SOURCES)
+    job.input["rolls"] = stand_in.jobs[str(job.job_id)].input["rolls"] = True
+    drafted = draft.DraftJob(base.api, base.embedder, base.stores, base.keys)(job, threading.Event())
+
+    assert drafted.outcome == "done"
+    events = every_event(stand_in, job)
+    said = "".join(event["text"] for event in events if event["type"] == "delta")
+    assert said == "## Teodoro\n\n- Pontos de vida: 10\n- CD: 13\n- Ataque: +4"
+    assert not [event for event in events if event["type"] == "tier"]
+
+
+def test_a_draft_names_the_parts_of_each_sum_and_builds_on_dice_it_was_shown() -> None:
+    assert draft.DRAFT_PROMPT.count(draft.SUM_RULE) == 1
+    for said in (
+        "as [[sum:<its parts>]]",
+        "The application writes the result in its place, so write neither the parts nor a result beside it",
+        "Never leave such a number out",
+    ):
+        assert said in draft.SUM_RULE, said
+    assert "When the results are values that the reply goes on to use" in answer.TRAY_RULE
+    assert "they are known, so nothing waits for them" in answer.TRAY_RULE
+    # Six attributes of four dice each.
+    assert dice.TRAY_DICE >= 6 * 4
+
+
 @pytest.mark.parametrize("prompt", [answer.SYSTEM_PROMPT, draft.DRAFT_PROMPT])
 def test_the_prompts_leave_every_roll_to_the_application(prompt: str) -> None:
     assert prompt.count(answer.DICE_RULE) == 1
@@ -307,7 +384,7 @@ def test_a_tray_hands_its_dice_over_in_order_and_rolls_the_rest() -> None:
     assert len(drawn) == rolled
     # A die the tray does not hold, and more than it holds, are rolled then.
     assert tray.rolled("1d7") is not None
-    assert tray.rolled("20d8") is not None
+    assert tray.rolled(f"{dice.TRAY_DICE}d8") is not None
     assert tray.rolled("1d8") is not None
     assert drawn[rolled:] == [7, 8]
     assert tray.rolled("no dice") is None

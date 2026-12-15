@@ -27,6 +27,12 @@ what is to be chosen ("Choose a Background"), and a table whose title names the 
 entries rarely say what kind of thing they are, so a search for that kind finds the text about it and not one option:
 five sheets of sixteen had no background at all (QA of 2026-12-14).
 
+A fifth is the opening of a named entry (`entries`): what a class, a species or a profession gives every character of
+it from the start (health, training, saves, starting gear) is often a table of its own at the head of its entry, whose
+words share little with a query for the entry's features. It was missed in two sheets of four in a trial and in one of
+eight in production (QA of 2026-12-15), and the sheet then had no saves and no gear. The entry's opening sections are
+searched alone (`lanes.answer.lead_pass`).
+
 It only steers the search, as the plan does. Library text is data: a title is at most `TITLE_LENGTH` code points, is
 searched under the same scope and grant, is written in no prompt and no line, and brings only passages whose own title
 holds it, so a passage written to mislead can do no more than have another passage of the GM's library read. A title
@@ -199,6 +205,27 @@ def beside(passages: Sequence[Placed], names: Sequence[str]) -> frozenset[str]:
     return frozenset(
         flat(above) for path in paths for above, title in pairwise(path) if any(holds(title, name) for name in names)
     )
+
+
+def entries(passages: Sequence[Placed], names: Sequence[str], most: int) -> tuple[tuple[str, ...], ...]:
+    """The section paths of the entries that `names` are the very titles of and that `passages` hold parts of ("Classes
+    > Bard" for the name "Bard" and a passage of "Classes > Bard > Level 2: Expertise"), at most `most`, in the order
+    of `names`, each once. An entry with no part below its own text is left out: its opening is all of it."""
+    found: dict[tuple[str, ...], tuple[str, ...]] = {}
+    for name in names:
+        key = flat(name)
+        for item in passages:
+            path = item.section_path
+            at = next((at for at, title in enumerate(path[:-1]) if flat(title) == key), None)
+            if at is not None and len(found) < most:
+                found.setdefault(tuple(map(flat, path[: at + 1])), tuple(path[: at + 1]))
+    return tuple(found.values())
+
+
+def opens(item: Placed, entry: Sequence[str]) -> bool:
+    """Whether a passage is the opening of `entry` (`entries`): the entry's own text or a section right below it."""
+    path = item.section_path
+    return len(entry) <= len(path) <= len(entry) + 1 and list(map(flat, path[: len(entry)])) == list(map(flat, entry))
 
 
 def same_name(item: Placed, title: str) -> bool:

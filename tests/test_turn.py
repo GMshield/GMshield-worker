@@ -953,6 +953,8 @@ def test_a_planted_line_leaves_a_request_to_add_content_a_draft_and_a_characters
         "what money, equipment and items the game gives or suggests for characters of that level or experience",
         "the rule that says which dice that roll uses and, for an attack or its damage, the rule on critical hits",
         "readsRoll: true only when the request asks to roll dice now",
+        "or when it asks for something to be built on rolled values, such as a character whose attributes are rolled",
+        "dice the request names with no table and nothing built on them",
         "the parts that draft has are searched again",
         "the name of the action or the rule that decides it",
         "for a request in English, each as an English book prints it, and then as a Portuguese one does",
@@ -1017,7 +1019,16 @@ ONE_GAMES_WORDS = re.compile(
 
 
 @pytest.mark.parametrize(
-    "prompt", [turn.INTENT_PROMPT, draft.DRAFT_PROMPT, *draft.GUIDANCE_QUERIES, answer.DICE_RULE, answer.TRAY_RULE]
+    "prompt",
+    [
+        turn.INTENT_PROMPT,
+        draft.DRAFT_PROMPT,
+        *draft.GUIDANCE_QUERIES,
+        answer.DICE_RULE,
+        answer.TRAY_RULE,
+        draft.SUM_RULE,
+        answer.LEAD_QUERY,
+    ],
 )
 def test_no_prompt_takes_one_games_parts_for_every_games(prompt: str) -> None:
     assert ONE_GAMES_WORDS.findall(prompt) == []

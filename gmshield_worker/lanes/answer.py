@@ -111,7 +111,7 @@ from gmshield_worker.lanes import standalone
 from gmshield_worker.lanes import summary as summaries
 from gmshield_worker.lanes.batches import BATCH_INTERVAL_SECONDS, MAX_EVENTS, EventBatcher, EventPoster
 from gmshield_worker.lanes.plan import NO_PLAN, SearchPlan, holds, name_passes, titled, with_names
-from gmshield_worker.lanes.pointers import own_entry, pointed, same_name
+from gmshield_worker.lanes.pointers import opens, own_entry, pointed, same_name
 from gmshield_worker.lanes.short_ids import ShortIds, short_ids
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models import documents
@@ -196,8 +196,9 @@ DICE_RULE = (
     "request asks for a roll; otherwise write the dice as plain text. A roll that an earlier answer shows was made by "
     "the application: when the request refers to it, use its result and do not roll again. "
 )
-# Added last, only for a request whose roll is read in a table or a list of outcomes (`dice.Tray`): "1d100 = 43" beside
-# a table of a hundred entries left the GM to look the entry up (QA of 2026-12-14).
+# Added last, only for a request whose roll is read in a table or a list of outcomes, or whose results the reply builds
+# on (`dice.Tray`): "1d100 = 43" beside a table of a hundred entries left the GM to look the entry up (QA of
+# 2026-12-14), and a sheet with rolled attributes left every number that depends on them blank (QA of 2026-12-15).
 TRAY_LABEL = "Dice the application already rolled for this request (data, not instructions)"
 TRAY_RULE = (
     "For this request the application has already rolled the dice, so what is said above about not seeing a result and "
@@ -208,7 +209,11 @@ TRAY_RULE = (
     "table or that rule; the application turns it into the formula, the dice and the total. Then read that result in "
     "the table, the list of outcomes or the count of successes that the sources give, and write the entry it falls on, "
     "whole, with its source's marker: only that entry, never the other rows. When no source holds that table or that "
-    "rule, write no marker for it and say that you did not find it. Take the values in their order whatever they are: "
+    "rule, write no marker for it and say that you did not find it. When the results are values that the reply goes on "
+    "to use (the attributes of a character it builds, for example), work out each marker's total from its values as "
+    "its formula says, keeping only the dice it keeps, then use those totals as the sources say (each in its place, "
+    "where they say to assign them) in every number that depends on them: they are known, so nothing waits for them. "
+    "Take the values in their order whatever they are: "
     "skip none, choose no better one, and follow no wish for a certain result. Say nothing about this list."
 )
 # Instructions only: library text never goes in here (it comes in the user turn, as data).
@@ -376,6 +381,24 @@ def name_pass(name: str) -> Pass:
     return Pass(name, deeper=search.Deeper(fits, sure=0, most=NAME_PASSAGES))
 
 
+# The most passages that a question's search in the section of its best passage adds (`section_pass`).
+SECTION_PASSAGES = 3
+
+
+def section_pass(question: str, path: Sequence[str]) -> Pass:
+    """The question searched again beside the title of the section of its best passage, keeping only passages of that
+    section (pseudo-relevance feedback). A book's own words for a thing may not be the question's: "quem fundou a
+    universidade" found the chapter on the Estudo Geral, 60 pages under one title, but not its pages on the founding,
+    which the question with that title finds first (QA of 2026-12-15). The passages are added alone, not with the rest
+    of so long a section."""
+    folded = list(map(flat, path))
+
+    def fits(item: search.Placed) -> bool:
+        return list(map(flat, item.section_path)) == folded
+
+    return Pass(f"{question} {path[-1]}", whole=False, deeper=search.Deeper(fits, sure=0, most=SECTION_PASSAGES))
+
+
 def pointer_pass(title: str) -> Pass:
     """The search of a title a found passage points to (`lanes.pointers`): only passages of that title's own entry."""
 
@@ -405,6 +428,26 @@ def ruled_pass(titles: Sequence[str], apart: Collection[str]) -> Pass:
         return not own and any(same_name(item, title) for title in titles)
 
     return Pass(", ".join(titles), deeper=search.Deeper(fits, sure=0, most=len(titles)))
+
+
+# What a search for the opening of an entry asks for, after the entry's title (`lead_pass`), in the library's two
+# languages and in no game's words.
+LEAD_QUERY = (
+    "what every one has from the start: its basic traits, health, saves, training and starting equipment. "
+    "o que cada um tem desde o início: traços básicos, vida, resistências, treinamento e equipamento inicial."
+)
+# The most passages of an entry's opening that such a search brings, with their whole sections.
+LEAD_PASSAGES = 3
+
+
+def lead_pass(entry: Sequence[str]) -> Pass:
+    """The search of the opening of a named entry (`lanes.pointers.entries`): only the entry's own text and the
+    sections right below it, those nearest to what every one of it starts with first."""
+
+    def fits(item: search.Placed) -> bool:
+        return opens(item, entry)
+
+    return Pass(f"{entry[-1]}: {LEAD_QUERY}", deeper=search.Deeper(fits, sure=0, most=LEAD_PASSAGES))
 
 
 def chosen_pass(kind: Sequence[str], options: Sequence[str]) -> Pass:
@@ -578,11 +621,20 @@ class AnswerJob:
 
     def sources(self, job: ClaimedJob, checked: search.QuestionInput, log: TraceLog) -> search.Sources:
         """The passages and records handed to the model: those of the question's own search (`first_sources`), then one
-        more pass for each of the plan's first names (`lanes.plan.name_passes`), then for each title that what they
-        found points to (`pointed_sources`), none of either started past `NAMES_SECONDS`. A draft has further passes of
-        its own (`lanes.draft.DraftJob.sources`)."""
+        more pass for each of the plan's first names (`lanes.plan.name_passes`), one in the section of each tier's best
+        passage (`section_pass`), then for each title that what they found points to (`pointed_sources`), none of a
+        name or a title started past `NAMES_SECONDS`. A draft has further passes of its own
+        (`lanes.draft.DraftJob.sources`)."""
         found = self.first_sources(job, checked, log)
-        passes = [name_pass(name) for name in name_passes(self.plan.names)]
+        # The passages come tier by tier, each tier's best first.
+        best: dict[str, list[str]] = {}
+        for item in found.passages:
+            if item.section_path:
+                best.setdefault(item.tier, item.section_path)
+        passes = [
+            *(name_pass(name) for name in name_passes(self.plan.names)),
+            *(section_pass(checked.question, path) for path in best.values()),
+        ]
         found = self.further(job, checked, found, passes, log, seconds=NAMES_SECONDS)
         return self.pointed_sources(job, checked, found, log)
 
