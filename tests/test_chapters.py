@@ -1,10 +1,11 @@
-"""A whole chapter (internal contract 1.42.0, `retrieval.chapters`): a character creation draft reads every step of the
-book's procedure, of which its searches found only some.
+"""Whole chapters and entries (internal contract 1.42.0, `retrieval.chapters`): a character creation draft reads every
+step of the book's procedure and the whole entry of each name of its plan, of which its searches found only some.
 
-The unit tests run `missing`, `chapter_seed` and `whole_chapter` over made-up passages; the rest run a character
-creation draft (`lanes.turn.AreaDraftJob`) against the backend's stand-in, whose `chapters` name the chapters (the rule
-that works them out is the backend's). The library is a chapter of five pages on making a character, of which the
-draft's own searches find the first and the last, among passages on a monk that outrank the rest."""
+The unit tests run `missing`, `chapter_seed`, `entry_seeds` and `whole_chapters` over made-up passages; the rest run a
+character creation draft (`lanes.turn.AreaDraftJob`) against the backend's stand-in, whose `chapters` name the chapters
+(the rule that works them out is the backend's). The library is a chapter of five pages on making a character, of which
+the draft's own searches find the first and the last, among passages of a monk's entry that outrank the rest, and two
+parts of that entry that no search brings."""
 
 from __future__ import annotations
 
@@ -23,7 +24,8 @@ from langchain_core.messages import BaseMessage, HumanMessage
 from qdrant_client import QdrantClient
 
 from gmshield_worker.backend.client import ChaptersAnswer, ClaimedJob, JobsApi, ReadPassage, ReadSection
-from gmshield_worker.lanes import answer, turn
+from gmshield_worker.lanes import answer, draft, turn
+from gmshield_worker.lanes.plan import SearchPlan
 from gmshield_worker.log import TraceLog, new_trace_id
 from gmshield_worker.retrieval import chapters, embedding, keywords, search, store
 from gmshield_worker.settings import PROVIDERS
@@ -127,7 +129,7 @@ def test_an_answer_that_gives_nothing_to_use_adds_nothing_with_one_line(
 ) -> None:
     reader = Reader(given)
 
-    added = chapters.whole_chapter(reader, fake_job(), SEED, [B], log=TraceLog("test", new_trace_id()))
+    added = chapters.whole_chapters(reader, fake_job(), [SEED], [B], log=TraceLog("test", new_trace_id()))
 
     assert added == []
     assert reader.asked == [["b"]]
@@ -140,19 +142,68 @@ def test_the_pieces_come_in_reading_order_all_or_none(capsys: pytest.CaptureFixt
     reader = Reader(ChaptersAnswer(200, [ReadSection("b", [A, B, C])]))
     log = TraceLog("test", new_trace_id())
 
-    assert ids_of(chapters.whole_chapter(reader, fake_job(), SEED, [B], log=log)) == ["a", "c"]
+    assert ids_of(chapters.whole_chapters(reader, fake_job(), [SEED], [B], log=log)) == ["a", "c"]
     # The held pieces cost nothing: the budget is spent on the two missing ones only.
     cost = len(A.text) + len(C.text)
-    assert ids_of(chapters.whole_chapter(reader, fake_job(), SEED, [B], log=log, budget=cost)) == ["a", "c"]
-    assert chapters.whole_chapter(reader, fake_job(), SEED, [B], log=log, budget=cost - 1) == []
+    assert ids_of(chapters.whole_chapters(reader, fake_job(), [SEED], [B], log=log, budget=cost)) == ["a", "c"]
+    assert chapters.whole_chapters(reader, fake_job(), [SEED], [B], log=log, budget=cost - 1) == []
+    # No seed asks for nothing.
+    assert chapters.whole_chapters(reader, fake_job(), [], [B], log=log) == []
+    assert len(reader.asked) == 3
 
     lines = log_lines(capsys.readouterr().out)
     assert [(line["event"], line["added"], line["leftOut"]) for line in lines] == [
-        (chapters.CHAPTER_DONE, 2, False),
-        (chapters.CHAPTER_DONE, 2, False),
-        (chapters.CHAPTER_DONE, 0, True),
+        (chapters.CHAPTER_DONE, 2, 0),
+        (chapters.CHAPTER_DONE, 2, 0),
+        (chapters.CHAPTER_DONE, 0, 1),
     ]
-    assert {line["chapter"] for line in lines} == {3}
+    assert [(line["chapterPassages"], line["tiers"]) for line in lines] == [(3, ["system"])] * 3
+
+
+def test_several_chapters_are_read_in_one_call_each_all_or_none_within_one_budget(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    d, e, f, g = piece("d", "d" * 10), piece("e", "e" * 30), piece("f", "f" * 5), piece("g", "g" * 8)
+    seeds = [chapters.Seed(name, "system") for name in ("a", "d", "f", "a", "g", "x")]
+    reader = Reader(
+        ChaptersAnswer(
+            200,
+            [
+                ReadSection("a", [A, B]),
+                ReadSection("d", [d, e]),
+                # A piece an earlier chapter gave is neither added again nor paid for.
+                ReadSection("f", [B, f]),
+                ReadSection("g", [g]),
+            ],
+        )
+    )
+
+    pieces = chapters.whole_chapters(
+        reader, fake_job(), seeds, [A], log=TraceLog("test", new_trace_id()), budget=len(B.text) + 15
+    )
+
+    # One call, the first four different seeds; the second chapter (40 code points) does not fit, the later ones do.
+    assert reader.asked == [["a", "d", "f", "g"]]
+    assert ids_of(pieces) == ["b", "f", "g"]
+    (line,) = log_lines(capsys.readouterr().out)
+    assert (line["chapters"], line["added"], line["addedText"], line["leftOut"]) == (3, 3, len(B.text) + 13, 1)
+    assert line["chapterPassages"] == 7
+
+
+def test_an_entry_is_read_from_the_first_passage_held_of_it() -> None:
+    def handed(name: str, path: list[str], tier_name: str = "system") -> search.Handed:
+        return search.Handed(name, tier_name, 1, f"text of {name}", path)
+
+    held = [
+        handed("h1", ["Lore", "Wizards of old"]),
+        handed("h2", ["Classes", "Wizard", "Level 1: Spellcasting"], "campaign"),
+        handed("h3", ["Classes", "Wizard"]),
+        handed("h4", ["Origins", "Elf", "Trance"]),
+    ]
+
+    seeds = search.entry_seeds(held, [("Classes", "Wizard"), ("CLASSES", "wizard"), ("Origins", "Dwarf"), ()])
+
+    assert seeds == [chapters.Seed("h2", "campaign"), chapters.Seed("h2", "campaign")]
 
 
 def test_a_late_answer_is_not_waited_for(capsys: pytest.CaptureFixture[str]) -> None:
@@ -160,8 +211,8 @@ def test_a_late_answer_is_not_waited_for(capsys: pytest.CaptureFixture[str]) -> 
     reader = Reader(ChaptersAnswer(200, [ReadSection("b", [A, B])]), hold)
     started = time.monotonic()
     try:
-        added = chapters.whole_chapter(
-            reader, fake_job(), SEED, [B], log=TraceLog("test", new_trace_id()), seconds=0.05
+        added = chapters.whole_chapters(
+            reader, fake_job(), [SEED], [B], log=TraceLog("test", new_trace_id()), seconds=0.05
         )
         took = time.monotonic() - started
     finally:
@@ -199,6 +250,9 @@ REQUEST = [1.0] + [0.0] * (embedding.DIMENSIONS - 1)
 CREATION = [0.0, 1.0] + [0.0] * (embedding.DIMENSIONS - 2)
 APART = [0.0, 0.0, 1.0] + [0.0] * (embedding.DIMENSIONS - 3)
 MIDDLE = STEPS[1:4]
+# A part of the monk's entry two levels below its title, which no search of the draft brings: only the entry's chapter.
+HIDDEN = [passage_id(number) for number in range(0x30, 0x32)]
+HIDDEN_TEXTS = ["Zentharo: quattuor gradus, vorthal plus duo.", "Mirevka: sexies zarnos, prima tabula."]
 
 
 def ollama(request: httpx.Request) -> httpx.Response:
@@ -211,7 +265,7 @@ def ollama(request: httpx.Request) -> httpx.Response:
 def vector_of(name: str) -> list[float]:
     if name == STEPS[0]:
         return [0.0, 1.0, 0.1] + [0.0] * (embedding.DIMENSIONS - 3)
-    return APART if name in MIDDLE else REQUEST
+    return APART if name in MIDDLE or name in HIDDEN else REQUEST
 
 
 @pytest.fixture(scope="module")
@@ -220,7 +274,7 @@ def book() -> QdrantClient:
     client = QdrantClient(":memory:")
     index = store.PassageStore(client)
     index.ensure_collection()
-    texts = dict(zip(STEPS, STEP_TEXTS, strict=True))
+    texts = dict(zip(STEPS, STEP_TEXTS, strict=True)) | dict(zip(HIDDEN, HIDDEN_TEXTS, strict=True))
     for number, name in enumerate(OTHERS):
         texts[name] = f"Monk lore, part {number}."
     index.upsert(
@@ -238,6 +292,8 @@ def claimed(stand_in: StandIn) -> ClaimedJob:
         stand_in.passages[name] = StandInPassage(BOOK, text, ["Making a Character", name], 19)
     for number, name in enumerate(OTHERS):
         stand_in.passages[name] = StandInPassage(BOOK, f"Monk lore, part {number}.", ["Monk", str(number)], 40)
+    for name, text in zip(HIDDEN, HIDDEN_TEXTS, strict=True):
+        stand_in.passages[name] = StandInPassage(BOOK, text, ["Monk", "Level 5", name], 42)
     job_input = question_input(ASKED, [tier("system", [BOOK])])
     job_id = stand_in.offer("content.draft", job_input, new_trace_id(), model=model_of("azure-openai"))
     claim = JobsApi(stand_in.url, CREDENTIAL, providers=PROVIDERS).claim(UUID(job_id), new_trace_id())
@@ -245,7 +301,13 @@ def claimed(stand_in: StandIn) -> ClaimedJob:
     return claim.job
 
 
-def run(stand_in: StandIn, client: QdrantClient, job: ClaimedJob, chapter_query: str = turn.CREATION_QUERY) -> None:
+def run(
+    stand_in: StandIn,
+    client: QdrantClient,
+    job: ClaimedJob,
+    chapter_query: str = turn.CREATION_QUERY,
+    names: tuple[str, ...] = (),
+) -> None:
     @contextmanager
     def opened() -> Iterator[store.PassageStore]:
         yield store.PassageStore(client)
@@ -259,6 +321,7 @@ def run(stand_in: StandIn, client: QdrantClient, job: ClaimedJob, chapter_query:
         area_rule=turn.AREA_RULES["character-creation"],
         area_label=turn.AREA_LABELS["character-creation"],
         chapter_query=chapter_query,
+        plan=SearchPlan(names=names),
     )
     outcome = handler(job, threading.Event())
     assert outcome.outcome == "done", outcome
@@ -297,7 +360,7 @@ def test_a_character_creation_draft_reads_every_page_of_the_chapter_in_reading_o
     assert asked_chapters(stand_in) == [[STEPS[0]]]
     output = capsys.readouterr().out
     (done,) = [line for line in log_lines(output) if line["event"] == chapters.CHAPTER_DONE]
-    assert (done["tier"], done["chapter"], done["added"], done["leftOut"]) == ("system", 5, 3, False)
+    assert (done["tiers"], done["chapterPassages"], done["added"], done["leftOut"]) == (["system"], 5, 3, 0)
     assert done["addedText"] == sum(map(len, STEP_TEXTS[1:4]))
     for said in ("Making a Character", "Vorthal", "Kai"):
         assert said not in output
@@ -330,3 +393,55 @@ def test_without_the_chapter_the_draft_hands_over_what_its_searches_found(
         assert unavailable == []
     else:
         assert [line["status"] for line in unavailable] == [404 if case == "older" else 403]
+
+
+def test_the_whole_entry_of_a_name_of_the_plan_comes_with_the_creation_chapter_in_one_call(
+    stand_in: StandIn, book: QdrantClient, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stand_in.chapters = [STEPS, [*OTHERS, *HIDDEN]]
+    stand_in.sections = []
+    seen: list[list[BaseMessage]] = []
+    model = recording(seen)
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
+
+    run(stand_in, book, claimed(stand_in), names=("Monk",))
+
+    asked = user_message(seen)
+    for text in (*STEP_TEXTS, *HIDDEN_TEXTS):
+        assert asked.count(f">{escape(text)}</passage>") == 1
+    (ids,) = asked_chapters(stand_in)
+    assert ids[0] == STEPS[0]
+    assert len(ids) == 2
+    assert ids[1] in OTHERS
+    # The entry's missing parts come after the chapter's, in reading order.
+    places = [asked.index(f">{escape(text)}</passage>") for text in (STEP_TEXTS[3], *HIDDEN_TEXTS)]
+    assert places == sorted(places)
+    output = capsys.readouterr().out
+    (done,) = [line for line in log_lines(output) if line["event"] == chapters.CHAPTER_DONE]
+    assert (done["tiers"], done["chapters"], done["leftOut"]) == (["system", "system"], 2, 0)
+    assert "Zentharo" not in output
+
+
+def test_without_a_creation_passage_the_entries_are_still_read(
+    stand_in: StandIn, book: QdrantClient, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stand_in.chapters = [STEPS, [*OTHERS, *HIDDEN]]
+    stand_in.sections = []
+    seen: list[list[BaseMessage]] = []
+    model = recording(seen)
+    monkeypatch.setattr(answer, "chat_model", lambda choice, keys, **_options: model(provider=choice.provider))
+
+    def failing(*_args: object, **_options: object) -> None:
+        raise search.SearchFailed("retrieval.store_unavailable", retry=True)
+
+    monkeypatch.setattr(search, "best_seed", failing)
+
+    run(stand_in, book, claimed(stand_in), names=("Monk",))
+
+    asked = user_message(seen)
+    assert f">{escape(HIDDEN_TEXTS[0])}</passage>" in asked
+    (ids,) = asked_chapters(stand_in)
+    assert len(ids) == 1
+    assert ids[0] in OTHERS
+    lines = [line for line in log_lines(capsys.readouterr().out) if line["event"] == draft.GUIDANCE_UNAVAILABLE]
+    assert [line["code"] for line in lines] == ["retrieval.store_unavailable"]

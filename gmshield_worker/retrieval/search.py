@@ -1387,7 +1387,7 @@ def find_guidance(
 
 
 def chapter_seed(ranked: Ranked) -> chapters.Seed | None:
-    """The passage whose chapter a draft reads (`find_chapter`): of each tier's first indexed passage that is not far
+    """The passage whose chapter a draft reads (`best_seed`): of each tier's first indexed passage that is not far
     from the query, the one most like it; with one tier, its first passage. None when no tier found any, or when
     several did and they could not be compared: a chapter of the wrong book costs more than it gives."""
     tiers = [ranking for ranking in ranked.tiers if ranking.ids]
@@ -1401,24 +1401,20 @@ def chapter_seed(ranked: Ranked) -> chapters.Seed | None:
     return None if best is None else best[1]
 
 
-def find_chapter(
+def best_seed(
     job: ClaimedJob,
     checked: QuestionInput,
     query: str,
-    found: Sources,
     *,
     embedder: Embedder,
     stores: StoreFactory,
     reader: PassageReader,
-    chapter_reader: chapters.ChapterReader,
     log: TraceLog,
     clock: Callable[[], float] = time.monotonic,
-    seconds: float = chapters.CHAPTER_BUDGET_SECONDS,
-) -> Sources:
-    """Contract 1.42.0: `found` with the chapter of the passage that `query` finds best (`chapter_seed`, `rank_tiers`
-    over the same scope, its passages compared), each piece the sources lack placed after the last passage of its tier
-    in reading order (`chapters.whole_chapter`); the records are unchanged. Raises `SearchFailed` as `find_sources`
-    does; a chapter that cannot be read leaves `found` as it was."""
+) -> chapters.Seed | None:
+    """Contract 1.42.0: the passage that `query` finds best, whose chapter a draft reads (`chapter_seed`, `rank_tiers`
+    over the same scope, its passages compared); None, with the line `retrieval.chapter_none`, when there is none.
+    Raises `SearchFailed` as `find_sources` does."""
     ranked = rank_tiers(
         job,
         dataclasses.replace(checked, question=query),
@@ -1433,12 +1429,43 @@ def find_chapter(
     seed = chapter_seed(ranked)
     if seed is None:
         log.info(chapters.CHAPTER_NONE, jobId=str(job.job_id), tiers=ranked.searched)
-        return found
+    return seed
+
+
+def entry_seeds(passages: Sequence[Handed], entries: Sequence[Sequence[str]]) -> list[chapters.Seed]:
+    """For each entry (a section path, `lanes.pointers.entries`: "Classes > Wizard"), the first passage held of it, its
+    own text or a part below it, whose chapter holds the whole entry when it fits the backend's limit. An entry no
+    passage is held of has none."""
+    seeds: list[chapters.Seed] = []
+    for entry in entries:
+        folded = list(map(flat, entry))
+        first = next(
+            (one for one in passages if list(map(flat, one.section_path[: len(folded)])) == folded and folded), None
+        )
+        if first is not None:
+            seeds.append(chapters.Seed(first.passage_id, first.tier))
+    return seeds
+
+
+def with_chapters(
+    job: ClaimedJob,
+    found: Sources,
+    seeds: Sequence[chapters.Seed],
+    *,
+    chapter_reader: chapters.ChapterReader,
+    log: TraceLog,
+    seconds: float = chapters.CHAPTER_BUDGET_SECONDS,
+) -> Sources:
+    """Contract 1.42.0: `found` with the chapters of `seeds` (`chapters.whole_chapters`), each piece the sources lack
+    placed after the last passage of its tier, chapter after chapter in reading order; the records are unchanged. With
+    no seed, or chapters that cannot be read, `found` as it was."""
     held = [ReadPassage(one.passage_id, one.tier, one.page, one.text, one.section_path) for one in found.passages]
-    pieces = chapters.whole_chapter(chapter_reader, job, seed, held, log=log, seconds=seconds)
+    pieces = chapters.whole_chapters(chapter_reader, job, seeds, held, log=log, seconds=seconds)
+    if not pieces:
+        return found
     added = [Handed(one.passage_id, one.tier, one.page, one.text, list(one.section_path)) for one in pieces]
     order = {tier: index for index, tier in enumerate(TIERS)}
-    # A stable sort: the chapter's pieces come after their tier's passages, in reading order.
+    # A stable sort: the chapters' pieces come after their tier's passages, in the order they were given.
     passages = sorted([*found.passages, *added], key=lambda item: order.get(item.tier, len(TIERS)))
     return Sources(passages, found.records)
 
