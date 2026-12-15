@@ -1030,8 +1030,13 @@ def test_the_fit_rules_are_instructions_only_with_no_digit_and_open_with_the_fak
         "the system's own difficulty rule as the sources give it",
         "the party's size and level in the user's message",
         "invent no scale",
-        "write one sentence saying that you did not find it in the sources, and give no tier, rarity or difficulty "
-        "label",
+        "write one sentence saying that you did not find it in the sources, and give no tier or difficulty label, "
+        "nor a rarity beyond that of an item you chose as said above",
+        "A table that ties a rarity, a value or a number of items to the characters' level for another purpose",
+        "is such a rule too: use it, and name it in one line",
+        "one or two of the lowest rarity, value or level that the sources give",
+        "so they are a modest suggestion for the GM",
+        "Never leave out the items the request asks for while a source holds the entry of such an item",
         "start with the gear, the equipment or the treasure that the sources' own entry of the creature lists",
         "When it is beyond the hardest difficulty the sources give that party, say so plainly in a line of its own "
         "right after the heading",
@@ -1046,7 +1051,9 @@ def test_the_fit_rules_are_instructions_only_with_no_digit_and_open_with_the_fak
         assert said in rules, said
     # No scale, table or formula: not a digit anywhere in the prompt, nor in the guidance query.
     # The example of a roll's marker is the one place with digits: no formula can be shown without them.
-    assert not any(character.isdigit() for character in prompt.replace(answer.DICE_RULE, ""))
+    assert not any(
+        character.isdigit() for character in prompt.replace(answer.DICE_RULE, "").replace(draft.SUM_RULE, "")
+    )
     assert not any(character.isdigit() for query in draft.GUIDANCE_QUERIES for character in query)
     assert fake.FIT_MARKER not in answer.SYSTEM_PROMPT
     assert fake.FIT_MARKER not in draft.DRAFT_MODEL_KNOWLEDGE_RULE
@@ -1247,7 +1254,10 @@ def test_an_answer_runs_no_guidance_pass(
     assert outcome == Outcome.done()
     text = text_of(every_event(stand_in, claim.job))
     assert fake.FIT_HEADING not in text
-    assert not any(line["event"] == "retrieval.guidance_done" for line in log_lines(capsys.readouterr().out))
+    # Its only further searches are those in the sections of what it found (`answer.section_pass`): none of a guidance
+    # query, which would hand over guidance passages beside the others.
+    guidance = [line for line in log_lines(capsys.readouterr().out) if line["event"] == "retrieval.guidance_done"]
+    assert all(int(str(line["added"])) <= answer.SECTION_PASSAGES for line in guidance)
 
 
 def test_a_guidance_pass_hands_at_most_its_limit_per_tier(
@@ -1351,7 +1361,9 @@ def test_the_mechanics_rules_are_instructions_only_with_no_digit_and_open_with_t
     ):
         assert said in rules, said
     # The example of a roll's marker is the one place with digits: no formula can be shown without them.
-    assert not any(character.isdigit() for character in prompt.replace(answer.DICE_RULE, ""))
+    assert not any(
+        character.isdigit() for character in prompt.replace(answer.DICE_RULE, "").replace(draft.SUM_RULE, "")
+    )
     assert "[[tier:model]]" not in prompt
     assert fake.MECHANICS_MARKER not in answer.SYSTEM_PROMPT
     assert fake.MECHANICS_MARKER not in draft.DRAFT_MODEL_KNOWLEDGE_RULE
@@ -1867,15 +1879,16 @@ def test_a_sheet_is_filled_in_whole_and_names_what_is_left_and_an_encounter_keep
         "never one value for skills of different attributes",
         "each feature, trait and talent with what it does, in a sentence, not only its name",
         "leave out a part that only another game has",
-        "never a formula nor a value that still waits for a bonus you know, save what waits for such a roll",
-        "each bonus has one value, the one the sheet states, in every sum that uses it",
-        "what doubles or raises a number is already in the number you write",
+        "leave to the GM only what depends on results you do not see",
+        "Write every number of the draft that is worked out from other numbers",
+        "A choice you can make and a number you can write as a sum never go in that line",
+        "each bonus has one value, the one the draft states, in every sum that uses it",
+        "what doubles or raises a number) as [[sum:<its parts>]]",
         # The choice is always made; a description only says which option to prefer.
         "Make every choice that the game asks for and the request leaves open, before you work out any number",
         "among the options that suit it one that a source of the user's message describes",
         "choose one that a source names, and only when none names one leave that choice to the GM",
         "a sheet never goes out without its attributes while a source says how to set them",
-        "A choice you can make and a sum you can work out never go in that line",
         "choose them among the creatures whose own entry a source of the user's message holds",
         "never leave the allies out, nor say that you did not find them, while a source holds the entry of any "
         "creature that could stand beside it",

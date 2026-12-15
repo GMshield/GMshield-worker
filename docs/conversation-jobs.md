@@ -487,6 +487,13 @@ an encounter's budget, so each has its own pass. An answer runs neither. The fak
 when its system message holds `FIT_MARKER`, citing the passages that hold `fake:guidance`. The guidance queries'
 vectors are recorded in `tests/fixtures/retrieval/vectors.json`.
 
+Magic items asked for with no treasure rule (QA of 2026-12-15): the SRD ties no treasure to a creature's strength, and
+one try of an ogre's loot used its table of what characters start with at a higher level while the next gave no item at
+all. A table that ties a rarity, a value or a number of items to the characters' level for another purpose now counts
+as such a rule, named in one line; with none at all, the draft still gives the items asked for, one or two of the lowest
+rarity, value or level the sources give among items whose own entry it holds, and says in one line that they are a
+modest suggestion because the sources tie no treasure to that strength or level.
+
 ## A turn the worker decides on (`conversation.turn`)
 
 The kind (`lanes/turn.py`) comes from a backend at internal contract 1.34.0, with no pipeline or recipe bump. The
@@ -584,6 +591,19 @@ of 200; an entry that is no text, blank, too long or repeated is left out; a dec
 kind `question.answer` or `content.draft` has no plan. The fake model answers an empty one, or the parts of a request's
 `fake:names a | b` and `fake:searches a | b` lines.
 
+### A question searched again in its best section
+
+A book's words for a thing may not be the question's. "Quem fundou a universidade, em que ano e em qual cidade ela
+começou?" found the chapter on the "Estudo Geral em Lisboa", 60 pages under one title, but not its pages on the
+founding: the book says "Estudo Geral", not "universidade", and the answer said the year and the city were not found
+(QA-B-13, every round since 2026-12-13). The same question followed by that chapter's title finds those pages first.
+So after its own search and its names' (`AnswerJob.sources`), a question is searched once more for each tier, its text
+followed by the innermost title of that tier's best passage, and keeps only passages of that very section, at most 3
+(`answer.section_pass`, `SECTION_PASSAGES`), without the rest of a section that long (pseudo-relevance feedback: the
+first results give the book's own words). A section the turn already holds whole adds nothing. A draft has its own
+planned searches and does not run it. Tests: `tests/test_pointers.py`; the queries of the answer tests are recorded
+like the others (`tests/retrieval_fixtures.SECTION_PASSES`).
+
 ### Where a book points to
 
 A book splits what a question asks for and says where the rest is: the entry on grappling ends in "See also “Unarmed
@@ -614,8 +634,15 @@ draft. No model is involved.
   titles in the column headed by that thing, or in the first one, at most 12 (`draft.CHOICES`), are searched together, and bring only entries of that name under a
   title of that kind. The entry of an option rarely says what kind of thing it is, so a search for "backgrounds" found
   the text about them and no background. None is searched when the turn holds an option's entry already.
-- The parts of a named entry are searched first, with a time of their own; then at most 3 choices (`CHOICE_PASSES`) and
-  the rules, none started past 2 s (`draft.TABLES_SECONDS`).
+- **The opening of a named entry** (`entries`, `answer.lead_pass`, for a draft): what a class or a profession gives every
+  character of it from the start (health, saves, training, starting gear) is often a table at the head of its entry,
+  whose words share little with a query for its features. A bard's sheet had no saves and no gear (QA of 2026-12-15),
+  and a trial with a short plan found it for 6 of the 12 classes of the SRD. For each name of the plan that is the very
+  title of an entry with parts below it, at most 3 (`draft.LEADS`), one search of the entry's title and `LEAD_QUERY`
+  brings at most 3 passages (`LEAD_PASSAGES`) of the entry's own text or of a section right below it (`opens`), with
+  their whole sections. With it, the trial found it for all 12.
+- The opening and the parts of a named entry are searched first, with a time of their own; then at most 3 choices
+  (`CHOICE_PASSES`) and the rules, none started past 2 s (`draft.TABLES_SECONDS`).
 - Library text stays data: a title is in no prompt and no line, and can only have another passage of the same scope read.
 - Tests: `tests/test_pointers.py`.
 
@@ -637,7 +664,8 @@ by the sources' method. Each weapon has its attack bonus, damage and range, with
 allow a choice; above the first level every level's gains are applied, an ability score increase once and before the
 numbers that depend on it. Every choice the request leaves open is made, for an option a source describes when there is
 one, and the GM is told it may change: a rule that allowed only described options left sheets with no scores and no
-background (QA of 2026-12-14). A bonus has one value in every sum. A last line names the parts still to fill in ("Falta
+background (QA of 2026-12-14). A bonus has one value in every sum, and each number worked out from others is written as
+a sum the worker adds up ([Sums](#sums)). A last line names the parts still to fill in ("Falta
 preencher" / "Still to fill in"): a missing name, what depends on a roll, a kind of choice no source names an option of,
 and each weapon left without damage or feature left with
 only its name; never a choice the model can make or a sum it can work out. With that last part forbidden, sheets hid the gap instead of filling it (QA of 2026-12-14). The armor table, the weapon table and the text of the
@@ -676,14 +704,37 @@ result:
   the number to reach.
 - **A roll read in a table** is the exception (`readsRoll` of the decision, `SearchPlan.reads_roll`): to name the entry
   that came up, the model must know the result. For such a request alone the worker rolls a `dice.Tray` before the
-  answer, 20 dice of each usual kind, lists them in the user turn and adds `TRAY_RULE` to the system message. The markers
-  take those dice in order, so what the GM reads is still the worker's roll.
+  answer, 36 dice of each usual kind (`TRAY_DICE`: six attributes of four dice), lists them in the user turn and adds
+  `TRAY_RULE` to the system message. The markers take those dice in order, so what the GM reads is still the worker's
+  roll.
+- **A roll built on** is the other exception: a sheet whose attributes are rolled. Without the dice, the sheet stopped
+  at the raw rolls and left every number that depends on them blank (QA of 2026-12-15, two sheets of two). The decision
+  sets `readsRoll` for it too, and `TRAY_RULE` says to work out each marker's total from the dice shown, assign it as
+  the sources say and build on it.
+
 - **Not silent.** A roll has no source to cite, and an answer with no reference is hidden. When an attempt rolled and its
   input carries `rolls` (internal contract 1.40.0), the worker posts one `tier` event of the word `roll` at offset 0.
   Without that key (an older backend) nothing is posted, and an answer that only rolls is hidden as before. The word is
   never the model's: a `[[tier:roll]]` it writes is removed.
 - A marker in a passage or in the GM's message is text: only what the model writes is read. `answer.ended` logs `rolls`,
   the number made, never a formula or a result.
+- Tests: `tests/test_dice.py`.
+
+### Sums
+
+A sheet left modifiers, health and defense "still to fill in" although it had every part of them, and got a few
+others wrong by one (QA of 2026-12-15: three sheets of eight). As with the dice, the model now names the parts and the
+worker does the arithmetic (program-aided, in the manner of PAL):
+
+- **The marker.** `draft.SUM_RULE`, in `DRAFT_PROMPT`, asks for `[[sum:<parts>]]` for every number of a draft worked out
+  from others: whole numbers joined by `+`, `-` or `*`, with brackets. `CitationMarkers` replaces it while the text
+  streams (`models.output.summed`): `[[sum:8+3+2]]` becomes `13`, `[[sum:10+2+4*(6+2)]]` becomes `44`, and a leading `+`
+  keeps the sign of a bonus, `[[sum:+1-2]]` becomes `-1`. U+2212 and the en dash count as minus signs.
+- **What is no sum** is shown as it was written: any other character, a number of more than four digits, a power, a
+  division, or a total past a billion. It is read with Python's `ast` and only those nodes are worked out: nothing is
+  evaluated.
+- The game's own rules stay the sources': which parts make a number is the model's to say from them. A sum is no roll:
+  it posts no `tier` event and is not counted in `rolls`.
 - Tests: `tests/test_dice.py`.
 
 ## The party's size and level

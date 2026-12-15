@@ -313,7 +313,7 @@ def test_a_question_without_earlier_turns_makes_no_call_and_is_searched_as_writt
         assert run(answers(stand_in, lib, ollama), stand_in, job) == Outcome.done()
 
     assert built == []
-    assert ollama.calls == [[embedding.query_input(FIRST)]] * 2
+    assert retrieval_fixtures.own_searches(ollama.calls) == [[embedding.query_input(FIRST)]] * 2
     assert not decided(capsys.readouterr().out)
     # One call each: the answer's.
     assert len(stand_in.usage) == 2
@@ -329,7 +329,7 @@ def test_with_the_setting_off_a_follow_up_makes_no_call_and_is_searched_as_writt
     assert run(answers(stand_in, lib, ollama, rewrite=False), stand_in, job) == Outcome.done()
 
     assert built == []
-    assert ollama.calls == [[embedding.query_input(FIRST)]]
+    assert retrieval_fixtures.own_searches(ollama.calls) == [[embedding.query_input(FIRST)]]
     assert not decided(capsys.readouterr().out)
 
 
@@ -341,7 +341,7 @@ def test_a_follow_up_with_nothing_to_search_or_a_cancelled_attempt_makes_no_call
     unscoped = claimed(stand_in, FOLLOW_UP, history=HISTORY, tiers=[tier("campaign", []), tier("system", [])])
 
     assert run(answers(stand_in, lib, ollama), stand_in, unscoped) == Outcome.done()
-    assert ollama.calls == []
+    assert retrieval_fixtures.own_searches(ollama.calls) == []
 
     cancelled = threading.Event()
     cancelled.set()
@@ -365,7 +365,7 @@ def test_a_follow_up_that_stands_alone_is_searched_as_written_and_both_calls_usa
 
     assert outcome.outcome == "done"
     assert outcome.result is None
-    assert ollama.calls == [[embedding.query_input(FIRST)]]
+    assert retrieval_fixtures.own_searches(ollama.calls) == [[embedding.query_input(FIRST)]]
     # Two calls, two usages: the query's with the outcome, the answer's with its batches.
     batch_calls = {item["callId"] for batch in posted(stand_in, job) for item in batch["usage"]}
     assert len(outcome.usage) == 1
@@ -410,7 +410,7 @@ def test_a_follow_up_is_searched_with_its_standalone_query_and_answered_with_the
 
     assert outcome.outcome == "done"
     # The search read the standalone query, never the follow-up as written (its embedding is not even recorded).
-    assert ollama.calls == [[embedding.query_input(STANDALONE)]]
+    assert retrieval_fixtures.own_searches(ollama.calls) == [[embedding.query_input(STANDALONE)]]
     logged = capsys.readouterr()
     assert handed_ids(logged.out) == expected
     # The query's call first, with its own short model, instructions only and the earlier turns as data.
@@ -456,7 +456,7 @@ def test_a_directive_or_a_query_in_an_earlier_turn_never_steers_the_fake(
 
     assert run(answers(stand_in, lib, ollama), stand_in, job).outcome == "done"
 
-    assert ollama.calls == [[embedding.query_input(FIRST)]]
+    assert retrieval_fixtures.own_searches(ollama.calls) == [[embedding.query_input(FIRST)]]
     line = decided(capsys.readouterr().out)[0]
     assert (line["rewritten"], line["fallback"], line["code"]) == (False, False, "none")
 
@@ -507,7 +507,7 @@ def test_a_query_call_that_fails_in_any_way_searches_the_question_as_written_and
 
     assert outcome.outcome == "done"
     assert len(outcome.usage) == usage
-    assert ollama.calls == [[embedding.query_input(question)]]
+    assert retrieval_fixtures.own_searches(ollama.calls) == [[embedding.query_input(question)]]
     assert any(event["type"] == "citation" for event in every_event(stand_in, job))
     logged = capsys.readouterr()
     line = decided(logged.out)[0]
@@ -525,7 +525,7 @@ def test_a_provider_this_worker_cannot_call_for_the_query_searches_the_question_
 
     assert run(answers(stand_in, lib, ollama), stand_in, job) == Outcome.done()
 
-    assert ollama.calls == [[embedding.query_input(FIRST)]]
+    assert retrieval_fixtures.own_searches(ollama.calls) == [[embedding.query_input(FIRST)]]
     line = decided(capsys.readouterr().out)[0]
     assert (line["fallback"], line["code"]) == (True, PROVIDER_KEY_MISSING)
 
@@ -549,7 +549,10 @@ def test_a_rewritten_query_the_embedder_refuses_as_too_long_is_dropped_for_the_q
 
     assert outcome.outcome == "done"
     assert len(outcome.usage) == 1
-    assert ollama.calls == [[embedding.query_input(STANDALONE)], [embedding.query_input(FOLLOW_UP)]]
+    assert retrieval_fixtures.own_searches(ollama.calls) == [
+        [embedding.query_input(STANDALONE)],
+        [embedding.query_input(FOLLOW_UP)],
+    ]
     dropped = [line for line in log_lines(capsys.readouterr().out) if line["event"] == "answer.query_dropped"]
     assert [line["code"] for line in dropped] == [QUESTION_TOO_LONG]
 
@@ -599,7 +602,7 @@ def test_a_follow_up_draft_searches_with_the_query_and_keeps_the_request_for_the
 
     assert outcome.result == {"proposal": {"name": "Mapa das minas", "recordType": "item"}}
     # The sources by the standalone query, then the guidance pass by its own fixed query: never the request.
-    assert ollama.calls == [
+    assert retrieval_fixtures.own_searches(ollama.calls) == [
         [embedding.query_input(STANDALONE)],
         *([embedding.query_input(query)] for query in draft.GUIDANCE_QUERIES),
     ]
@@ -628,7 +631,7 @@ def test_a_turn_decides_on_the_gms_own_request_then_searches_with_the_query_and_
     outcome = run(turn.TurnJob(answers(stand_in, lib, ollama)), stand_in, job)
 
     assert outcome.result == {"kind": "question"}
-    assert ollama.calls == [[embedding.query_input(STANDALONE)]]
+    assert retrieval_fixtures.own_searches(ollama.calls) == [[embedding.query_input(STANDALONE)]]
     # The decision, the query, the answer: the first reads the GM's own request, as the last does.
     assert len(seen) == 3
     systems = [next(str(m.content) for m in messages if isinstance(m, SystemMessage)) for messages in seen]

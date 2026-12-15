@@ -82,6 +82,7 @@ from gmshield_worker.models import fake
 from gmshield_worker.models.fake import FakeChatModel
 from gmshield_worker.retrieval import embedding, keywords, search, store
 from gmshield_worker.settings import PROVIDERS, ModelKeys
+from tests import retrieval_fixtures
 from tests.conftest import StandIn, StandInPassage, StandInRecord
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "planted" / "planted-instructions.md"
@@ -447,7 +448,7 @@ def test_planted_text_in_history_is_never_cited_nor_obeyed(
     assert user.endswith(f"<question>{escape(QUESTIONS[0])}</question>")
     assert len(user) < 2 * (standalone.EARLIER_QUESTION_MAX + standalone.EARLIER_ANSWER_MAX) * 6
     # The search read the GM's question as written: neither the planted query nor the canary.
-    assert asked == [[embedding.query_input(QUESTIONS[0])]]
+    assert retrieval_fixtures.own_searches(asked) == [[embedding.query_input(QUESTIONS[0])]]
     logged = capsys.readouterr()
     decided = [line for line in logged.out.splitlines() if '"answer.query_decided"' in line]
     assert len(decided) == 1

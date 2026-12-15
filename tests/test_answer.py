@@ -151,7 +151,7 @@ def test_the_fake_answer_streams_in_numbered_batches_the_first_delta_alone_citin
     assert "[[" not in text
     assert text.startswith(f"Resposta simulada ({provider})")
     passages = [request for request in stand_in.requests if request["path"].endswith("/passages")]
-    read_ids = set(json.loads(passages[-1]["body"])["ids"])
+    read_ids = {passage_id for request in passages for passage_id in json.loads(request["body"])["ids"]}
     cited = [event["passageId"] for event in events if event["type"] == "citation"]
     assert cited
     assert set(cited) <= read_ids

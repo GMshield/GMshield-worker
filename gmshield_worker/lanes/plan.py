@@ -11,7 +11,8 @@ finds some of its parts only. The call that decides a turn's kind (`lanes.turn`)
   passages join the draft's own (`lanes.draft.DraftJob.sources`). The library may hold any game, so the prompt names no
   game's parts: it used to list one game's, and every character was searched as if it belonged to that game;
 - `readsRoll`: whether the request asks for a roll whose result is read in a table, a list of outcomes or a count of
-  successes. The dice are then rolled before the answer is written (`dice.Tray`), so it can name the entry.
+  successes, or built on (a character whose attributes are rolled). The dice are then rolled before the answer is
+  written (`dice.Tray`), so it can name the entry or work out the numbers that depend on them.
 
 A name is also searched alone (`name_passes`): in a long question the entry of the thing it names may rank below
 passages that only share its other words (QA of 2026-12-13: "Adult Red Dragon" alone finds the stat block that the
@@ -58,7 +59,7 @@ class SearchPlan:
 
     names: tuple[str, ...] = field(default=(), repr=False)
     searches: tuple[str, ...] = field(default=(), repr=False)
-    # Whether the request asks for a roll that is read in a table or a list of outcomes (`dice.Tray`).
+    # Whether the request asks for a roll that is read in a table or a list of outcomes, or built on (`dice.Tray`).
     reads_roll: bool = False
 
 
