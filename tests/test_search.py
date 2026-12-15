@@ -2535,3 +2535,127 @@ def test_a_tier_owner_and_key_are_read_and_never_printed() -> None:
     assert system.key_or(KEY) == SAMPLE_KEY
     assert base64.b64encode(SAMPLE_KEY).decode() not in repr(checked)
     assert repr(SAMPLE_KEY) not in repr(system)
+
+
+# ---- a further pass compares the tiers
+
+
+BOOK, NOTES = "01981d58-0000-7000-8000-0000000000c1", "01981d58-0000-7000-8000-0000000000c2"
+
+
+def near_library(directions: dict[str, tuple[str, float]]) -> Spy:
+    """Passages of two sources, each `(source, similarity)` with the question's vector: the first axis."""
+    client = QdrantClient(":memory:")
+    passages = store.PassageStore(client)
+    passages.ensure_collection()
+    points = []
+    for page, (passage_id, (source, similarity)) in enumerate(directions.items(), start=1):
+        vector = [0.0] * embedding.DIMENSIONS
+        vector[0], vector[page] = similarity, math.sqrt(1 - similarity**2)
+        sparse = keywords.keyword_vector("ladder" if source == NOTES else "armor", KEY)
+        points.append(store.Point(passage_id, vector, sparse, OWNER, source, None, page, None))
+    passages.upsert(points)
+    return Spy(client)
+
+
+def numbered(first: int, count: int) -> list[str]:
+    return [f"01981d58-0000-7000-8000-{number:012d}" for number in range(first, first + count)]
+
+
+class Asked:
+    """An embedder whose question is the first axis."""
+
+    def embed_query(self, _question: str) -> list[float]:
+        return [1.0] + [0.0] * (embedding.DIMENSIONS - 1)
+
+
+def further_pass(
+    stand_in: StandIn, spy: Any, tiers: list[dict[str, Any]], deeper: search.Deeper | None = None
+) -> list[str]:
+    job = claim(stand_in, question_input("armor ladder", tiers))
+    found = search.find_guidance(
+        job,
+        search.question_input(job.input),
+        "armor ladder",
+        search.Sources([]),
+        embedder=Asked(),  # type: ignore[arg-type]
+        stores=lambda: local(spy),
+        reader=JobsApi(stand_in.url, CREDENTIAL),
+        log=TraceLog("test", job.trace_id),
+        deeper=deeper,
+    )
+    return [item.passage_id for item in found.passages]
+
+
+def serve(stand_in: StandIn, similar: dict[str, tuple[str, float]], asked: str = "") -> None:
+    stand_in.credential = CREDENTIAL
+    for passage_id, (source, _) in similar.items():
+        text = "The asked table" if passage_id == asked else f"Passage {passage_id}"
+        stand_in.passages[passage_id] = StandInPassage(source, text, ["Part"], 1)
+
+
+BOTH = [tier("campaign", [NOTES]), tier("system", [BOOK])]
+
+
+@pytest.mark.parametrize("sure", [None, 4])
+def test_a_further_pass_takes_on_rank_only_what_is_near_beside_every_tier(
+    stand_in: StandIn, capsys: pytest.CaptureFixture[str], sure: int | None
+) -> None:
+    # The book answers the question; of the notes, one does too, two are far, and one of those is asked for.
+    book, (near, far, asked) = numbered(1, 30), numbered(100, 3)
+    similar = dict.fromkeys(book, (BOOK, 0.8)) | {near: (NOTES, 0.5), far: (NOTES, 0.3), asked: (NOTES, 0.1)}
+    spy = near_library(similar)
+    serve(stand_in, similar, asked)
+    deeper = None if sure is None else search.Deeper(lambda item: "asked" in item.text, sure=sure, most=12)
+
+    both = further_pass(stand_in, spy, BOTH, deeper)
+
+    # Thirty nearer passages of the book take nothing from the note that answers too: no place runs out.
+    assert both[0] == near
+    assert far not in both
+    # What the pass looks for by name or by table is kept however far its meaning is.
+    assert (asked in both) is (sure is not None)
+    assert len(set(both) & set(book)) == search.GUIDANCE_LIMIT
+    line = next(line for line in log_lines(capsys.readouterr().out) if line["event"] == "retrieval.guidance_done")
+    assert line["far"] == 2
+    # With one tier there is nothing to compare: the notes alone give what they have.
+    assert set(further_pass(stand_in, spy, [tier("campaign", [NOTES]), tier("system", [])])) == {near, far, asked}
+
+
+def test_a_comparison_that_fails_costs_nothing_the_searches_found(
+    stand_in: StandIn, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (right,), (far,) = numbered(1, 1), numbered(100, 1)
+    similar = {right: (BOOK, 0.8), far: (NOTES, 0.1)}
+    spy = near_library(similar)
+    serve(stand_in, similar)
+    assert further_pass(stand_in, spy, BOTH) == [right]
+
+    def down(*_args: Any, **_options: Any) -> dict[str, float]:
+        raise store.StoreFailed
+
+    monkeypatch.setattr(store.PassageStore, "similarities", down)
+    capsys.readouterr()
+    assert set(further_pass(stand_in, spy, BOTH)) == {right, far}
+    assert any(line["event"] == search.NEAR_UNAVAILABLE for line in log_lines(capsys.readouterr().out))
+
+
+def test_the_similarity_of_a_passage_is_told_only_within_the_owners_sources() -> None:
+    (right,), (other,) = numbered(1, 1), numbered(100, 1)
+    client = near_library({right: (BOOK, 0.8), other: (NOTES, 0.4)})
+    passages = store.PassageStore(client)  # type: ignore[arg-type]
+    vector = Asked().embed_query("")
+    assert passages.similarities(OWNER, [BOOK], vector, [right, other]) == {right: pytest.approx(0.8)}
+    assert passages.similarities(OTHER_OWNER, [BOOK, NOTES], vector, [right, other]) == {}
+    asked = len(client.queries)
+    assert passages.similarities(OWNER, [], vector, [right]) == passages.similarities(OWNER, [BOOK], vector, []) == {}
+    assert len(client.queries) == asked
+
+
+def test_a_passage_still_being_indexed_is_never_far(stand_in: StandIn) -> None:
+    book, (waiting,) = numbered(1, 3), numbered(100, 1)
+    similar = dict.fromkeys(book, (BOOK, 0.8))
+    serve(stand_in, similar)
+    stand_in.passages[waiting] = StandInPassage(NOTES, "The ladder rule", ["Part"], 1)
+    tiers = [tier("campaign", [NOTES], [waiting]), tier("system", [BOOK])]
+    assert further_pass(stand_in, near_library(similar), tiers)[0] == waiting

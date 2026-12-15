@@ -547,17 +547,23 @@ therefore also holds a plan of what to search for (`lanes/plan.py`), with no fur
   (for a request in English, as an English book does too). Those the
   text does not hold yet are added in brackets to what is searched, the question or its standalone query
   (`with_names`), for a question and for a draft. A text the embedder then refuses as too long is searched as written.
-- `searches`: for a draft only, one short query for each part of the content a book describes in a place of its own (how the
-  game creates a character, the whole entry of each option the request names, what it gives as the character advances,
-  the ways to set the starting attributes, each creature of an encounter, the advice on how many creatures it holds). Each is one more
-  `search.find_guidance` pass after the guidance ones, none started past 6 s (`draft.PLANNED_SECONDS`), its passages
-  with their whole sections ([whole sections](retrieval.md#different-passages-and-whole-sections), at most 8,000 code
-  points added per query). Of each tier it takes the first 4 passages, then, further down the ranking, those in a
-  section titled with one of the plan's names and the tables the query asks for (`plan.tabled`: at least 3 rows of
-  cells, when the query has the word table or 2 of the column titles), up to 12 (`PLANNED_PASSAGES`): a class's features
-  are a passage each, and a book's weapon table was filed under the title of the rule printed before it. The whole
-  sections of those come first within the budget, so an unrelated book does not take their room. A
-  request that changes a draft has the parts of that draft searched again, so that they can be cited again.
+- `searches`: for a draft only, one short query for each part of the content a book describes in a place of its own (how
+  the game creates a character, the whole entry of each option the request names, what it gives as the character
+  advances, the ways to set the starting attributes, each creature of an encounter, the advice on how many creatures it
+  holds). Each kind of choice the request leaves open, at most 3 and after all that every character needs, has a query
+  of its own, for the table or the list of its options and one option by name when the model knows the game, and so has
+  each kind of ally an encounter leaves open: no search of a sheet that named no background had reached one (QA of
+  2026-12-14). Each is one more `search.find_guidance` pass after the guidance ones, none started past 6 s
+  (`draft.PLANNED_SECONDS`), its passages with their whole sections ([whole
+  sections](retrieval.md#different-passages-and-whole-sections), at most 8,000 code points added per query). Of each
+  tier it takes the first 4 passages, then, further down the ranking, those in a section titled with one of the plan's
+  names and the tables the query asks for (`plan.tabled`: at least 3 rows of cells, when the query has the word table or
+  2 of the column titles) and the steps that ask for a choice (`pointers.chosen`), up to 12 (`PLANNED_PASSAGES`): a
+  class's features are a passage each, and a book's weapon table was filed under the title of the rule printed before
+  it. The whole sections of those come first within the budget, so an unrelated book does not take their room. A passage
+  taken for its rank alone must also be near the query beside the other tiers' ([a pass compares the
+  tiers](retrieval.md#a-further-pass-compares-the-tiers)). A request that changes a draft has the parts of that draft
+  searched again, so that they can be cited again.
 
 A name is also searched alone (`plan.name_passes`, `answer.name_pass`): in a long question the entry of the thing it
 names ranked below passages that share its other words, or found no room left for its whole section. The first 3 names
@@ -573,7 +579,7 @@ may hold any game: they ask for the parts in the words of the request's game, or
 
 The plan only steers the search. Nothing of it is written in a prompt, shown to the GM or logged (`turn.decided` has the
 counts `names` and `searches`), so an answer still rests on the passages alone, and the names come from the model
-without opening the closed scope. It is checked and trusted in nothing: at most 6 names of 80 code points and 11 queries
+without opening the closed scope. It is checked and trusted in nothing: at most 6 names of 80 code points and 13 queries
 of 200; an entry that is no text, blank, too long or repeated is left out; a decision that fell back has none. A job of
 kind `question.answer` or `content.draft` has no plan. The fake model answers an empty one, or the parts of a request's
 `fake:names a | b` and `fake:searches a | b` lines.
@@ -598,6 +604,18 @@ draft. No model is involved.
   of their own, and a sheet that had only the table gave each one as a bare name (QA of 2026-12-14). The titles no
   passage holds yet, at most 12 (`LISTED_TITLES`), are searched 4 at a time (`LISTED_TOGETHER`) beside the entry's name,
   and bring only sections of that entry (`answer.listed_pass`).
+- **The rule of the same name** (`stepped`, `answer.ruled_pass`, for a draft): a part of an option may name a rule of the
+  whole game and leave what it does to that rule's entry, so the first 12 titles of that table are also searched, 4 at a
+  time, for a section elsewhere that is called just that, and never under what holds the named entry (`beside`: another
+  class may have a part of the same name). Two sheets stopped at the bonus "before" a feature whose
+  effect stood in the glossary (QA of 2026-12-14).
+- **The options of a choice** (`choices`, `answer.chosen_pass`, for a draft): when a section's title asks for a choice
+  ("Choose a Background", "Passo 2: Escolha uma Ocupação") and a table whose title names the same thing is found too, the
+  titles in the column headed by that thing, or in the first one, at most 12 (`draft.CHOICES`), are searched together, and bring only entries of that name under a
+  title of that kind. The entry of an option rarely says what kind of thing it is, so a search for "backgrounds" found
+  the text about them and no background. None is searched when the turn holds an option's entry already.
+- The parts of a named entry are searched first, with a time of their own; then at most 3 choices (`CHOICE_PASSES`) and
+  the rules, none started past 2 s (`draft.TABLES_SECONDS`).
 - Library text stays data: a title is in no prompt and no line, and can only have another passage of the same scope read.
 - Tests: `tests/test_pointers.py`.
 
@@ -617,9 +635,12 @@ modifiers, hit points, armor class, attacks, each skill with its own bonus, and 
 in the request it takes the ready set the sources offer and says the GM may change it; asked to roll them, it rolls each
 by the sources' method. Each weapon has its attack bonus, damage and range, with the better ability where its properties
 allow a choice; above the first level every level's gains are applied, an ability score increase once and before the
-numbers that depend on it. A last line names the parts still to fill in ("Falta preencher" / "Still to fill in"): what
-is the GM's or the player's to choose, what depends on a roll, and each weapon left without damage or feature left with
-only its name. With that last part forbidden, sheets hid the gap instead of filling it (QA of 2026-12-14). The armor table, the weapon table and the text of the
+numbers that depend on it. Every choice the request leaves open is made, for an option a source describes when there is
+one, and the GM is told it may change: a rule that allowed only described options left sheets with no scores and no
+background (QA of 2026-12-14). A bonus has one value in every sum. A last line names the parts still to fill in ("Falta
+preencher" / "Still to fill in"): a missing name, what depends on a roll, a kind of choice no source names an option of,
+and each weapon left without damage or feature left with
+only its name; never a choice the model can make or a sum it can work out. With that last part forbidden, sheets hid the gap instead of filling it (QA of 2026-12-14). The armor table, the weapon table and the text of the
 background's feat are not in the class's chapter, so the plan asks for the two tables and the book's own pointer brings
 the feat: without them the sheets left armor class, weapon damage and the feat's effect open (QA of 2026-12-14).
 

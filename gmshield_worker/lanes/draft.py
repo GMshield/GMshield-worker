@@ -65,11 +65,12 @@ passages into the draft's, deduplicated, under the same scope and grant; a faile
 guidance pass leaves the draft the sources found before it (`GUIDANCE_UNAVAILABLE`). An answer searches as before.
 
 The search plan (no contract change, `lanes.plan`): a draft a turn was decided to be (`lanes.turn`) also comes with up
-to eleven short queries, one for each part of the content a book describes in a place of its own (what a character is
+to thirteen short queries, one for each part of the content a book describes in a place of its own (what a character is
 made of in the game at hand; each creature of an encounter). `DraftJob.sources` gives each its own pass, after the
 guidance ones, with the whole sections of what it finds, and looks past the first passages of each for more of what the
 plan names (`PLANNED_PASSAGES`); then each name no query holds is searched alone, and then what the table of a named
-entry lists by level or rank (`lanes.pointers.listed`). A draft claimed as `content.draft` has no plan.
+entry lists by level or rank (`lanes.pointers.listed`), with the rules of the same names (`stepped`), and the options
+of each choice that the steps it found ask for and list (`choices`). A draft claimed as `content.draft` has no plan.
 
 What the search did not find is never said to be missing from the library: the prompt asks for "Não encontrei nas
 fontes" / "Not found in the sources", in one line, and only for what the request asks for and no source holds.
@@ -132,11 +133,13 @@ from gmshield_worker.lanes.answer import (
     TERMS_RULE,
     AnswerJob,
     Pass,
+    chosen_pass,
     listed_pass,
     name_pass,
+    ruled_pass,
 )
 from gmshield_worker.lanes.plan import name_passes, tabled, titled
-from gmshield_worker.lanes.pointers import LISTED_TOGETHER, listed
+from gmshield_worker.lanes.pointers import LISTED_TOGETHER, beside, choices, chosen, listed, stepped
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models.chat import chat_model
 from gmshield_worker.models.output import MODEL_TIER, OWN_TIER, TierMark, Usage, new_call_id
@@ -195,23 +198,36 @@ DRAFT_PROMPT = (
     "character's better one where they allow a choice), the resistances or saves, each trained skill with a value of "
     "its own (worked out from that skill's own attribute, never one value for skills of different attributes), and "
     "each feature, trait and talent with what it does, in a sentence, not only "
-    "its name. Work out every sum the sources let you work out and write its result, never a value that still waits "
-    "for a bonus you know. When you choose an option for the GM, choose one whose own description a source of the "
-    "user's message holds, and write all it gives. When the request neither gives the attributes nor asks to roll "
+    "its name. "
+    # A rule that only allowed options described in a source left sheets with no attributes and no origin (QA of
+    # 2026-12-14): the choice is always made, and the description only says which option to prefer.
+    "Make every choice that the game asks for and the request leaves open, before you work out any number: each option "
+    "of each kind that the sources say a character takes (an origin or a past, a style, a talent, a language, the "
+    "gear, the spells or powers, the trained skills, and what an option itself lets the character choose), as many as "
+    "they give. Choose what suits the character asked for, and among the options that suit it one that a source of the "
+    "user's message describes, and write all that it gives, with what it changes in the numbers. When no source "
+    "describes any option of that kind, choose one that a source names, and only when none names one leave that choice "
+    "to the GM. Say in one line which choices you made and that the GM may change them. When the request neither gives "
+    "the attributes nor asks to roll "
     "them, use the ready set of values "
-    "that the sources offer, when they offer one, arranged as they suggest for that kind of character, and say in one "
-    "line that the GM may change it. When it asks to roll them, roll each with the method the sources give, and leave "
-    "to the GM what depends on the results. For a character beyond the starting point (a higher level, rank or "
+    "that the sources offer, when they offer one, arranged as they suggest for that kind of character, or else the "
+    "first other way the sources give that needs no roll: a sheet never goes out without its attributes while a "
+    "source says how to set them. When the request asks to roll them, roll each with the method the sources give, and "
+    "leave to the GM only what depends on the results. Work out every sum the sources let you work out and write its "
+    "result, never a formula nor a value that still waits for a bonus you know, save what waits for such a roll: each "
+    "bonus has one value, the one the sheet states, in every sum that uses it, and what doubles or raises a number is "
+    "already in the number you write. For a character beyond the starting point (a higher level, rank or "
     "experience), apply what every step up to it gives: the whole "
     "health, the features of each option the character has, the spells or powers, and each increase of an attribute, "
     "which you choose, name in one line and add once to the attribute itself, before you work out every number that "
     "depends on it. Where an option you chose gives one more of something (a spell, a skill, a language, an item), "
     "list it and count it in the total you state. "
     "Close the sheet with one line that names the parts still to fill in ('Falta preencher: "
-    "...' in Portuguese, 'Still to fill in: ...' in English), when there are any: what is the GM's or the "
-    "player's to choose, what depends on rolls whose result you do not see, and, last, each weapon of the sheet that "
-    "has no damage on it and each feature that has only its name, so that the GM never takes a sheet with a gap for a "
-    "whole one. Before you write it, look in the "
+    "...' in Portuguese, 'Still to fill in: ...' in English), when there are any: the character's name when the "
+    "request gives none, what depends on rolls whose result you do not see, a choice of a kind that no source names an "
+    "option of, and, last, each weapon of the sheet that has no damage on it and each feature that has only its name, "
+    "so that the GM never takes a sheet with a gap for a whole one. A choice you can make and a sum you can work out "
+    "never go in that line: make it, or work it out, in the sheet. Before you write it, look in the "
     "sources for each part it would name, and write in the sheet instead what they let you work out: the defense "
     "from the protection on the sheet, the damage of each weapon on it, the value of each trained skill, "
     "what each option and each feature does, and what they change in the numbers above. It only names those "
@@ -256,8 +272,10 @@ DRAFT_PROMPT = (
     "leaving the choice to the GM, and when it "
     "gives none, say in one line that the amounts are for the GM to set. Encounter: give every "
     "kind of creature in it the statistics of its own entry in the sources, the last kind as whole as the first, and "
-    "when the request asks for a creature and its allies, make the allies creatures of other kinds that suit it, each "
-    "one whose own entry a source of the user's message holds; "
+    "when the request asks for a creature and its allies, make the allies creatures of other kinds that suit it: "
+    "choose them among the creatures whose own entry a source of the user's message holds, the ones that suit it best, "
+    "and never leave the allies out, nor say that you did not find them, while a source holds the entry of any "
+    "creature that could stand beside it; "
     "when the GM's own entry of a creature lacks numbers that it needs in play (its defense, its health, its "
     "attacks), take them from the system's entry of that creature, with that entry's marker, and say so in one line, "
     "or name in one line what no source gives; never bring in a named creature of the GM's campaign that the request "
@@ -335,6 +353,11 @@ PLANNED_SECONDS = 6.0
 # The most passages of a tier a planned search gives: its first `search.GUIDANCE_LIMIT`, then those of the entry or the
 # chapter of something the plan names (a class's features, each a passage of its own), and the tables it asks for.
 PLANNED_PASSAGES = search.LIMIT + search.GUIDANCE_LIMIT
+# The most options of one choice a draft searches the entries of (`lanes.pointers.choices`), the most choices it does so
+# for, and the time after which it starts no further such search, nor one for a rule of the same name as a listed part.
+CHOICES = 12
+CHOICE_PASSES = 3
+TABLES_SECONDS = 2.0
 # The most tokens of a draft, twice an answer's: a whole character sheet of a higher level was cut at 4,096 (QA of
 # 2026-12-14). What it writes is all that is paid for; the limit only stops a draft that never ends.
 DRAFT_MAX_TOKENS = 8192
@@ -440,8 +463,10 @@ class DraftJob(AnswerJob):
         """Story 7.3: the sources of the request's own search, then one more pass (`further`) for each of
         `GUIDANCE_QUERIES`, for each query of the turn's search plan (`lanes.plan`, its passages with their whole
         sections) and for each of its first names that no planned query holds (`lanes.plan.name_passes`), then for the
-        titles that the table of a named entry lists (`lanes.pointers.listed`: what a class gives at each level), and
-        last for each title that what they found points to (`pointed_sources`: a background's feat), merged into them
+        options of the choices that what they found asks for (`lanes.pointers.choices`), for the titles that the table
+        of a named entry lists (`lanes.pointers.listed`: what a class gives at each level) and for the rules of those
+        names (`lanes.pointers.stepped`), and last for each title that what they found points to (`pointed_sources`: a
+        background's feat), merged into them
         under the same scope and grant. They only sharpen a draft: one that fails leaves the sources found before
         it, and no planned pass starts past `PLANNED_SECONDS`."""
         found = self.first_sources(job, checked, log)
@@ -449,7 +474,7 @@ class DraftJob(AnswerJob):
 
         def planned(query: str) -> Pass:
             def fits(item: search.Placed) -> bool:
-                return titled(item.section_path, names) or tabled(item.text, query)
+                return titled(item.section_path, names) or tabled(item.text, query) or chosen(item) != ""
 
             return Pass(query, deeper=search.Deeper(fits, sure=search.GUIDANCE_LIMIT, most=PLANNED_PASSAGES))
 
@@ -464,7 +489,12 @@ class DraftJob(AnswerJob):
             for name, titles in listed(found.passages, names, LISTED_TITLES)
             for at in range(0, len(titles), LISTED_TOGETHER)
         ]
+        # What the request names comes first, with a time of its own: the rest only completes it.
         found = self.further(job, checked, found, tables, log, seconds=NAMES_SECONDS)
+        options = [chosen_pass(kind, titles) for kind, titles in choices(found.passages, CHOICES)[:CHOICE_PASSES]]
+        rules, apart = stepped(found.passages, names, LISTED_TITLES), beside(found.passages, names)
+        ruled = [ruled_pass(rules[at : at + LISTED_TOGETHER], apart) for at in range(0, len(rules), LISTED_TOGETHER)]
+        found = self.further(job, checked, found, [*options, *ruled], log, seconds=TABLES_SECONDS)
         return self.pointed_sources(job, checked, found, log)
 
     def finished(

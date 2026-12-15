@@ -96,7 +96,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from typing import ClassVar, Protocol
 from xml.sax.saxutils import escape, quoteattr
@@ -111,7 +111,7 @@ from gmshield_worker.lanes import standalone
 from gmshield_worker.lanes import summary as summaries
 from gmshield_worker.lanes.batches import BATCH_INTERVAL_SECONDS, MAX_EVENTS, EventBatcher, EventPoster
 from gmshield_worker.lanes.plan import NO_PLAN, SearchPlan, holds, name_passes, titled, with_names
-from gmshield_worker.lanes.pointers import own_entry, pointed
+from gmshield_worker.lanes.pointers import own_entry, pointed, same_name
 from gmshield_worker.lanes.short_ids import ShortIds, short_ids
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models import documents
@@ -131,6 +131,7 @@ from gmshield_worker.models.providers import ModelChoice, ProviderUnavailable
 from gmshield_worker.retrieval import search
 from gmshield_worker.retrieval.embedding import QUESTION_TOO_LONG, Embedder
 from gmshield_worker.retrieval.indexing import StoreFactory
+from gmshield_worker.retrieval.keywords import flat
 from gmshield_worker.retrieval.sections import SectionReader
 from gmshield_worker.settings import ModelKeys
 
@@ -392,6 +393,28 @@ def listed_pass(name: str, titles: Sequence[str]) -> Pass:
         return titled(item.section_path, [name]) and any(own_entry(item, title) for title in titles)
 
     return Pass(f"{name}: {', '.join(titles)}", deeper=search.Deeper(fits, sure=0, most=NAME_PASSAGES * len(titles)))
+
+
+def ruled_pass(titles: Sequence[str], apart: Collection[str]) -> Pass:
+    """The search of some titles that a named entry's table lists (`lanes.pointers.stepped`) for the rule of the same
+    name elsewhere in the library: a part of an option often names a rule of the whole game and leaves what it does to
+    that rule. None under a title of `apart` (`lanes.pointers.beside`): another option's part may have the same name."""
+
+    def fits(item: search.Placed) -> bool:
+        own = any(flat(title) in apart for title in item.section_path)
+        return not own and any(same_name(item, title) for title in titles)
+
+    return Pass(", ".join(titles), deeper=search.Deeper(fits, sure=0, most=len(titles)))
+
+
+def chosen_pass(kind: Sequence[str], options: Sequence[str]) -> Pass:
+    """The search of the options of a choice (`lanes.pointers.choices`): only passages of their own entries, under a
+    title that names that kind of thing."""
+
+    def fits(item: search.Placed) -> bool:
+        return titled(item.section_path[:-1], kind) and any(same_name(item, title) for title in options)
+
+    return Pass(f"{kind[0]}: {', '.join(options)}", deeper=search.Deeper(fits, sure=0, most=len(options)))
 
 
 class AnswerRoutes(

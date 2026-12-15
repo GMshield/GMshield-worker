@@ -18,7 +18,14 @@ holds (`lanes.plan`), in its text or in its section's title: a chapter full of e
 A third form is a table of steps (`listed`): rows that open with a rising whole number, such as what a class, a rank
 or a circle gives at each level, under the entry of something the plan names. Its other cells name parts of that entry,
 each described in a section of its own, and a character sheet that had the table alone gave each feature as a bare name
-(QA of 2026-12-14). Any game's table of that shape is read: nothing here knows a game's words.
+(QA of 2026-12-14). Any game's table of that shape is read: nothing here knows a game's words. A part of that table may
+also be a rule of the whole game, with an entry of the same name elsewhere that says what it does (`stepped`, every
+title of the table, for `lanes.answer.ruled_pass`).
+
+A fourth form is a table of the options of a choice (`choices`): under the steps that make something, a section says
+what is to be chosen ("Choose a Background"), and a table whose title names the same thing lists the options. Their
+entries rarely say what kind of thing they are, so a search for that kind finds the text about it and not one option:
+five sheets of sixteen had no background at all (QA of 2026-12-14).
 
 It only steers the search, as the plan does. Library text is data: a title is at most `TITLE_LENGTH` code points, is
 searched under the same scope and grant, is written in no prompt and no line, and brings only passages whose own title
@@ -30,6 +37,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Sequence
+from itertools import pairwise
 
 from gmshield_worker.ingestion.passages import CELL_SEPARATOR
 from gmshield_worker.lanes.plan import TABLE_ROWS, holds, titled
@@ -44,6 +52,14 @@ TITLE_WORDS = 6
 LISTED_TOGETHER = 4
 _STEP = re.compile(r"(\d{1,2})(?:st|nd|rd|th|º|ª|°)?", re.ASCII | re.IGNORECASE)
 _PARTS = re.compile(r"[,;/\n]")
+
+# What the title of a choice opens with, after a step's number, and what stands between that and the thing chosen.
+_CHOOSE = re.compile(
+    r"(?:(?:[a-z]{1,10} )?\d{1,2} ?[:.)\u2013\u2014-] ?)?(?:choose|pick|select|escolha|escolher|selecione) "
+    r"(?:(?:an?|the|uma?|[oa]s?) )?(?:(?:your|seus?|suas?) )?",
+    re.ASCII,
+)
+CHOICE_WORDS = 3
 
 _QUOTES = '"“”«»'
 _SEE = r"(?:see|see also|veja|veja também|ver|ver também|vide|consulte)"
@@ -110,12 +126,17 @@ def pointed(passages: Sequence[Placed], names: Sequence[str], most: int) -> tupl
     return tuple(kept.values())
 
 
+def _rows(text: str) -> list[list[str]]:
+    """The cells of each row of a table (`ingestion.passages.table_text`)."""
+    return [
+        [cell.strip() for cell in line.split(CELL_SEPARATOR)] for line in text.split("\n") if CELL_SEPARATOR in line
+    ]
+
+
 def _steps(text: str) -> list[list[str]]:
     """The cells after the first of each row of a table of steps, in order; none for any other text. The first cells
     are whole numbers, each above the one before, in at least `TABLE_ROWS` rows."""
-    rows = [
-        [cell.strip() for cell in line.split(CELL_SEPARATOR)] for line in text.split("\n") if CELL_SEPARATOR in line
-    ]
+    rows = _rows(text)
     steps: list[list[str]] = []
     last = -1
     for first, *cells in rows:
@@ -158,3 +179,75 @@ def listed(passages: Sequence[Placed], names: Sequence[str], most: int) -> tuple
         if kept:
             found.append((name, tuple(kept)))
     return tuple(found)
+
+
+def stepped(passages: Sequence[Placed], names: Sequence[str], most: int) -> tuple[str, ...]:
+    """The first `most` titles that the tables of steps of `names` list, each once, whether or not a passage holds
+    their entry: a rule of the same name may stand elsewhere (`same_name`)."""
+    tables = [item for item in passages if titled(item.section_path, names)]
+    kept: dict[str, str] = {}
+    for cells in (cells for item in tables for cells in _steps(item.text)):
+        for title in (title for cell in cells for title in _named(cell)):
+            kept.setdefault(flat(title), title)
+    return tuple(kept.values())[:most]
+
+
+def beside(passages: Sequence[Placed], names: Sequence[str]) -> frozenset[str]:
+    """The titles, folded, of what holds the entries of `names`: "classes" of Classes > Cleric. What stands under one of
+    them is a part of an entry beside those, not a rule of the whole game."""
+    paths = [item.section_path for item in passages]
+    return frozenset(
+        flat(above) for path in paths for above, title in pairwise(path) if any(holds(title, name) for name in names)
+    )
+
+
+def same_name(item: Placed, title: str) -> bool:
+    """Whether a passage's own section is called just `title`, a note in brackets aside ("Prone [Condition]")."""
+    return bool(item.section_path) and flat(item.section_path[-1]).partition(" [")[0] == flat(title)
+
+
+def chosen(item: Placed) -> str:
+    """What the title of a passage's section says is to be chosen, folded: "background" of "Choose a Background"; empty
+    for any other section."""
+    title = flat(item.section_path[-1]) if item.section_path else ""
+    choice = _CHOOSE.match(title)
+    kind = "" if choice is None else title[choice.end() :].strip()
+    return kind if len(kind.split()) <= CHOICE_WORDS else ""
+
+
+# The endings of one thing and of several, folded, in the two languages of the library.
+_ENDINGS = (("", "s"), ("", "es"), ("y", "ies"), ("ao", "oes"), ("m", "ns"), ("l", "is"))
+
+
+def _forms(kind: str) -> tuple[str, ...]:
+    """One thing and several, folded, whichever the step says: "a Background" beside the chapter "Backgrounds", "seus
+    Talentos" beside the entry "Talento"."""
+    several = [kind.removesuffix(one) + more for one, more in _ENDINGS if kind.endswith(one)]
+    single = [kind.removesuffix(more) + one for one, more in _ENDINGS if kind.endswith(more)]
+    return tuple(dict.fromkeys([kind, *several, *single]))
+
+
+def _options(tables: Sequence[Placed], kind: Sequence[str]) -> tuple[str, ...]:
+    """The titles in the column of `tables` whose heading names `kind`, its heading left out; of the first column when
+    none does. A table cut by a page has its headings on the first piece only, so the column is every piece's."""
+    rows = [row for item in tables for row in _rows(item.text)]
+    headings = ((row, at) for row in rows for at, cell in enumerate(row) if flat(cell) in kind)
+    heading, at = next(headings, ([], 0))
+    cells = (row[at] for row in rows if len(row) > at and row is not heading)
+    return tuple(dict.fromkeys(title for cell in cells for title in _named(cell) if flat(title) not in kind))
+
+
+def choices(passages: Sequence[Placed], most: int) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
+    """For each choice that `passages` ask for and list the options of, the forms of what is chosen and the options'
+    names, at most `most` of each, as the module says; none of a choice they already hold an option's entry of (the
+    request named it)."""
+    found: dict[tuple[str, ...], tuple[str, ...]] = {}
+    for one in dict.fromkeys(filter(None, map(chosen, passages))):
+        kind = _forms(one)
+        tables = [item for item in passages if item.section_path and titled(item.section_path[-1:], kind)]
+        options = _options(tables, kind)
+        names = {flat(title) for title in options}
+        own = (item for item in passages if titled(item.section_path[:-1], kind))
+        if options and not any(names & set(map(flat, item.section_path)) for item in own):
+            found.setdefault(kind, options[:most])
+    return tuple(found.items())
