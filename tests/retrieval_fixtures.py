@@ -16,13 +16,37 @@ from typing import Any
 
 import httpx
 
-from gmshield_worker.lanes import draft
+from gmshield_worker.lanes import answer, draft
 from gmshield_worker.retrieval import embedding, indexing
 
 FOLDER = Path(__file__).resolve().parent / "fixtures" / "retrieval"
 PASSAGES = FOLDER / "passages.json"
 QUESTIONS = FOLDER / "questions.json"
 VECTORS = FOLDER / "vectors.json"
+
+
+# The questions of the answer tests searched again beside the title of their best passage's section
+# (`lanes.answer.section_pass`), and those titles: recorded like every other input.
+SECTION_PASSES = (
+    ("Fire damage", "Fireball"),
+    ("How much does a map of the abandoned mines cost?", "Fireball"),
+    (
+        "Qual magia lança uma explosão de fogo que atinge todos numa esfera de seis metros de raio?",
+        "A Ponte do Enforcado",
+    ),
+    ("Qual magia lança uma explosão de fogo que atinge todos numa esfera de seis metros de raio?", "Flame Tongue"),
+    ("Qual magia lança uma explosão de fogo que atinge todos numa esfera de seis metros de raio?", "Fireball"),
+    (
+        "fake:refusal Qual magia lança uma explosão de fogo que atinge todos numa esfera de seis metros de raio?",
+        "A Ponte do Enforcado",
+    ),
+    ("fake:search How much does a map of the abandoned mines cost?\nAnd how much does it cost?", "Fireball"),
+    (
+        "fake:search-refusal\n"
+        "Qual magia lança uma explosão de fogo que atinge todos numa esfera de seis metros de raio?",
+        "A Ponte do Enforcado",
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -133,6 +157,7 @@ def inputs() -> list[str]:
         + [embedding.query_input(item.query) for item in searches()]
         + [embedding.query_input(item.question) for item in term_pairs()]
         + [embedding.query_input(query) for query in draft.GUIDANCE_QUERIES]
+        + [embedding.query_input(answer.section_pass(question, [title]).query) for question, title in SECTION_PASSES]
     )
     return list(dict.fromkeys(found))
 
@@ -153,6 +178,12 @@ def write_recorded(vectors: list[tuple[str, list[float]]]) -> None:
     VECTORS.write_text(
         f'{{\n  "model": {json.dumps(embedding.MODEL)},\n  "inputs": [\n    {body}\n  ]\n}}\n', encoding="utf-8"
     )
+
+
+def own_searches(calls: list[list[str]]) -> list[list[str]]:
+    """The embedding calls of the searches of a question itself, without its searches in the sections of the passages
+    they found (`lanes.answer.section_pass`): each of those is an earlier query, a space and a title."""
+    return [call for at, call in enumerate(calls) if not any(call[0].startswith(f"{one[0]} ") for one in calls[:at])]
 
 
 @dataclass

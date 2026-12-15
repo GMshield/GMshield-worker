@@ -9,7 +9,18 @@ import pytest
 
 from gmshield_worker.backend.client import JobsApi
 from gmshield_worker.lanes import answer, draft, plan
-from gmshield_worker.lanes.pointers import beside, choices, chosen, listed, own_entry, pointed, same_name, stepped
+from gmshield_worker.lanes.pointers import (
+    beside,
+    choices,
+    chosen,
+    entries,
+    listed,
+    opens,
+    own_entry,
+    pointed,
+    same_name,
+    stepped,
+)
 from gmshield_worker.log import TraceLog
 from gmshield_worker.retrieval import embedding, search
 from tests.conftest import StandIn
@@ -124,7 +135,9 @@ def test_what_the_searches_found_points_to_is_searched_last(
     handler.sources(job, search.question_input(job.input), TraceLog("test", job.trace_id))
 
     fixed = list(draft.GUIDANCE_QUERIES) if kind == "draft" else []
-    assert tried == [*fixed, "Grapple", "Alert", "Unarmed Strike", "Grappled"]
+    # A question is also searched again in the section of what it found (`answer.section_pass`).
+    again = [answer.section_pass("Como agarrar?", ["Rules Glossary", "Grappling"]).query] if kind == "question" else []
+    assert tried == [*fixed, "Grapple", *again, "Alert", "Unarmed Strike", "Grappled"]
 
 
 # Three games' tables of steps: a class by level, a guild rank by renown, a circle of magic.
@@ -209,7 +222,7 @@ def test_a_draft_searches_what_the_table_of_a_named_entry_lists(monkeypatch: pyt
     assert not rules.deeper.fits(passage("x", "Classes", "Paladin", "Channel Divinity"))
     assert not rules.deeper.fits(passage("x", "Classes", "Cleric", "Channel Divinity"))
     assert not rules.deeper.fits(passage("x", "Classes", "Paladin", "Level 3: Channel Divinity"))
-    (one,) = [item for item in asked if item.query.startswith("Cleric: ")]
+    (one,) = [item for item in asked if item.query.startswith("Cleric: S")]
     assert one.query == "Cleric: Spellcasting, Divine Order, Channel Divinity, Cleric Subclass"
     assert one.deeper is not None
     assert one.deeper.fits(passage("x", "Classes", "Cleric", "Level 2: Channel Divinity"))
@@ -375,8 +388,105 @@ def test_the_parts_of_what_the_request_names_are_searched_before_the_open_choice
     none: Any = None
     job.sources(none, none, none)
     _, (parts, parts_seconds), (rest, rest_seconds), _ = groups
-    assert [query.split(":")[0] for query in parts] == ["Cleric"]
+    # The opening of the named entry first, then what its table lists.
+    assert parts == [
+        f"Cleric: {answer.LEAD_QUERY}",
+        "Cleric: Spellcasting, Divine Order, Channel Divinity, Cleric Subclass",
+    ]
     # With a time of its own, and few choices: each is one more search.
     assert (parts_seconds, rest_seconds) == (answer.NAMES_SECONDS, draft.TABLES_SECONDS)
     assert rest[: draft.CHOICE_PASSES] == ["origin: AlfaOrigin", "style: AlfaStyle", "talent: AlfaTalent"]
     assert len(rest) == draft.CHOICE_PASSES + 1
+
+
+# ---- the opening of a named entry (QA of 2026-12-15: a bard's sheet had no saves and no gear)
+
+
+def test_a_named_entry_with_parts_gives_its_own_path_once() -> None:
+    found = [
+        passage("Expertise.", "Classes", "Bard", "Level 2: Expertise"),
+        passage("Inspiration.", "Classes", "Bard", "Level 1: Bardic Inspiration"),
+        passage("Small.", "Character Origins", "Species", "Gnome"),
+        passage("Sage.", "Backgrounds", "Sage"),
+        passage("Wizard.", "Classes", "Wizard"),
+    ]
+    # The species and the background have no part below their own text; the wizard is not named.
+    assert entries(found, ["bard", "Gnome", "Sage", "Pip"], 3) == (("Classes", "Bard"),)
+    assert entries(found, ["Bard"], 0) == ()
+    # A title that only holds the name is no entry of it.
+    assert entries([passage("x", "Rules", "Bardic Lore", "Notes")], ["Bard"], 3) == ()
+
+
+def test_the_most_entries_are_given_in_the_order_of_the_names() -> None:
+    found = [
+        passage("x", "Classes", "Bard", "Level 1"),
+        passage("x", "Classes", "Cleric", "Level 1"),
+        passage("x", "Species", "Elf", "Elven Lineages"),
+    ]
+    assert entries(found, ["Elf", "Cleric", "Bard"], 2) == (("Species", "Elf"), ("Classes", "Cleric"))
+
+
+def test_the_opening_is_the_entrys_own_text_and_the_sections_right_below_it() -> None:
+    entry = ("Classes", "Bard")
+    assert opens(passage("x", "Classes", "Bard"), entry)
+    assert opens(passage("x", "Classes", "Bard", "Core Bard Traits"), entry)
+    assert opens(passage("x", "classes", "BARD", "Core Bard Traits"), entry)
+    assert not opens(passage("x", "Classes", "Bard", "College of Lore", "Cutting Words"), entry)
+    assert not opens(passage("x", "Classes", "Paladin", "Core Paladin Traits"), entry)
+    assert not opens(passage("x", "Classes"), entry)
+    one = answer.lead_pass(entry)
+    assert one.query == f"Bard: {answer.LEAD_QUERY}"
+    assert one.whole
+    assert one.deeper is not None
+    assert (one.deeper.sure, one.deeper.most) == (0, answer.LEAD_PASSAGES)
+    assert one.deeper.fits(passage("x", "Classes", "Bard", "Core Bard Traits"))
+    assert not one.deeper.fits(passage("x", "Classes", "Paladin", "Core Paladin Traits"))
+
+
+# ---- a question searched again in the section of its best passage (QA of 2026-12-15: the founding of a university)
+
+
+def test_a_question_is_searched_again_in_the_section_of_its_best_passage(monkeypatch: pytest.MonkeyPatch) -> None:
+    chapter = ("Primeira Época", "O Estudo Geral em Lisboa")
+    found = [passage("Em 1307 foi transferida.", *chapter), passage("Outra.", "Capitulo V")]
+    asked: list[answer.Pass] = []
+    monkeypatch.setattr(answer.AnswerJob, "first_sources", lambda *_args: search.Sources(found))
+
+    def further(_self: Any, _job: Any, _checked: Any, held: Any, passes: Any, _log: Any, *, seconds: float) -> Any:
+        assert seconds > 0
+        asked.extend(passes)
+        return held
+
+    monkeypatch.setattr(answer.AnswerJob, "further", further)
+    monkeypatch.setattr(answer.AnswerJob, "pointed_sources", lambda _self, _job, _checked, held, _log: held)
+    job: Any = answer.AnswerJob.__new__(answer.AnswerJob)
+    job.plan = plan.SearchPlan(("Coimbra",))
+    checked: Any = type("Checked", (), {"question": "quem fundou a universidade?"})()
+    none: Any = None
+    job.sources(none, checked, none)
+    name, first = asked
+    assert first.query == "quem fundou a universidade? O Estudo Geral em Lisboa"
+    assert not first.whole
+    assert first.deeper is not None
+    assert (first.deeper.sure, first.deeper.most) == (0, answer.SECTION_PASSAGES)
+    assert first.deeper.fits(passage("Em 1290 o papa.", "primeira época", "O ESTUDO GERAL EM LISBOA"))
+    assert not first.deeper.fits(passage("x", *chapter, "Notas"))
+    assert not first.deeper.fits(passage("x", "Capitulo V"))
+    assert name.query == "Coimbra"
+
+
+def test_a_question_that_found_nothing_has_no_section_to_search_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[answer.Pass] = []
+    monkeypatch.setattr(answer.AnswerJob, "first_sources", lambda *_args: search.Sources([]))
+
+    def further(_self: Any, _job: Any, _checked: Any, held: Any, passes: Any, _log: Any, *, seconds: float) -> Any:
+        asked.extend(passes)
+        return held
+
+    monkeypatch.setattr(answer.AnswerJob, "further", further)
+    monkeypatch.setattr(answer.AnswerJob, "pointed_sources", lambda _self, _job, _checked, held, _log: held)
+    job: Any = answer.AnswerJob.__new__(answer.AnswerJob)
+    job.plan = plan.SearchPlan()
+    none: Any = None
+    job.sources(none, none, none)
+    assert asked == []

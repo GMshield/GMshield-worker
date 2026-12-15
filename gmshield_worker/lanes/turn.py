@@ -217,11 +217,13 @@ INTENT_PROMPT = (
     "searched again, as if they had been asked for now, so that its sources are found again. Write each query as a "
     "few words in English followed by the same words in the language of the request. Give an empty list when the "
     "request states the whole content itself. "
-    # Dice read against a table or a list of outcomes (`dice.Tray`): the model must know the result to name the entry.
+    # Dice read against a table or a list of outcomes, or built on (`dice.Tray`): the model must know the result to name
+    # the entry, or to work out the numbers of a sheet whose attributes were rolled (QA of 2026-12-15).
     "Answer also with readsRoll: true only when the request asks to roll dice now and the result is to be read in "
     "something a game book holds: a table with a row for each result, a list of outcomes by range, or a count of "
-    "successes ('roll on the table of trinkets', 'roll to see which complication comes up'). It is false for any other "
-    "roll (an attack, a damage, an initiative, the attributes of a character, dice the request names with no table) "
+    "successes ('roll on the table of trinkets', 'roll to see which complication comes up'); or when it asks for "
+    "something to be built on rolled values, such as a character whose attributes are rolled. It is false for any "
+    "other roll (an attack, a damage, an initiative, dice the request names with no table and nothing built on them) "
     "and when the request asks for no roll. "
     "Answer also with language, the language the reply must be written in: the language of the request's own words, "
     "whatever the language of a name or a quote in it, of the earlier turns or of the library, unless the request asks "

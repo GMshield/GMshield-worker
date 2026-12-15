@@ -32,6 +32,11 @@ hands its events, in order, to `emit`:
 A roll: the model wrote `[[roll:<formula>]]` where a dice result belongs. Markers built with a `roll` (an answer's and a
 draft's, `dice.rolled`) put its text there as display text; without one it is text like any other.
 
+A sum: the model wrote `[[sum:<whole numbers joined by +, - or *>]]` where a number worked out from others belongs
+(`summed`), and its result is put there as display text. A model asked to work out every number of a character sheet
+left many of them "still to fill in" and got some wrong (QA of 2026-12-15): it now names the parts, and this code adds
+them up, as it rolls the dice. An expression `summed` gives nothing for is left as its text.
+
 The markers are parsed across chunks: a chunk that ends inside a possible marker holds that part back until the next
 chunk decides it. A provider's own citation feature may be used inside `models/` only; outside, a citation is always
 this event. Nothing inside a call is retried: a job retry is the only retry.
@@ -47,7 +52,9 @@ is emitted, and the call ends `stopped`, with no failure.
 
 from __future__ import annotations
 
+import ast
 import math
+import operator
 import re
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -90,11 +97,26 @@ ROLL_TIER = "roll"
 _TIER_MARKER = re.compile(r"tier:([a-z]{1,16})", re.ASCII | re.IGNORECASE)
 # The formula of a roll to make (`dice.rolled`), on one line.
 _ROLL_MARKER = re.compile(r"roll:([^\[\]\n]{1,100})", re.IGNORECASE)
-# What may still become a marker once more text arrives: the id (or the tier or roll marker) so far, and perhaps the
-# first closing bracket.
+# A sum to work out (`summed`), on one line.
+_SUM_MARKER = re.compile(r"sum:([^\[\]\n]{1,100})", re.IGNORECASE)
+# What may still become a marker once more text arrives: the id (or the tier, roll or sum marker) so far, and perhaps
+# the first closing bracket.
 _PARTIAL_MARKER = re.compile(
-    r"(?:[A-Za-z0-9-]{0,64}|tier:[a-z]{0,16}|roll:[^\[\]\n]{0,100})\]?", re.ASCII | re.IGNORECASE
+    r"(?:[A-Za-z0-9-]{0,64}|tier:[a-z]{0,16}|(?:roll|sum):[^\[\]\n]{0,100})\]?", re.ASCII | re.IGNORECASE
 )
+# The minus signs a model writes besides the hyphen-minus: U+2212 and the en dash.
+_MINUS = str.maketrans({"\u2212": "-", "\u2013": "-"})
+# A sum: whole numbers of at most four digits joined by +, - or *, with brackets, an optional sign before the first
+# number or bracket; white space anywhere. Only these characters, and a total of at most `_SUM_MOST` either way.
+_SUM_TEXT = re.compile(r"[\d\s+*()-]+", re.ASCII)
+_SUM_NUMBER = re.compile(r"\d+", re.ASCII)
+_SUM_DIGITS = 4
+_SUM_MOST = 1_000_000_000
+_SUM_OPERATORS: dict[type[ast.operator], Callable[[int, int], int]] = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+}
 
 # The stop reasons of each provider's stream (Chat Completions `finish_reason`, Anthropic `stop_reason`).
 _TRUNCATED_STOPS = frozenset({"length", "max_tokens", "model_context_window_exceeded"})
@@ -164,6 +186,38 @@ type ModelEvent = TextDelta | Citation | TierMark | Usage | ModelFailed
 type Emit = Callable[[ModelEvent], None]
 
 
+def _worked_out(node: ast.expr) -> int:
+    """The value of a parsed sum, or `ValueError` for anything but whole numbers, `+`, `-` and `*`."""
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        value: int = node.value
+    elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub | ast.UAdd):
+        value = _worked_out(node.operand)
+        value = -value if isinstance(node.op, ast.USub) else value
+    elif isinstance(node, ast.BinOp) and type(node.op) in _SUM_OPERATORS:
+        value = _SUM_OPERATORS[type(node.op)](_worked_out(node.left), _worked_out(node.right))
+    else:
+        raise ValueError(node)
+    if abs(value) > _SUM_MOST:
+        raise ValueError(value)
+    return value
+
+
+def summed(text: str) -> str | None:
+    """The result of a sum the model wrote (`[[sum:...]]`): whole numbers joined by `+`, `-` or `*`, with brackets, as
+    arithmetic reads them: "8+3+2" is "13" and "10+2+4*(6+2)" is "44". A `+` before it asks for the result's sign as
+    well, as a bonus is written: "+3+2" is "+5" and "+1-2" is "-1". None for a text that is no such sum, a number of
+    more than four digits, or a total past a billion either way."""
+    plain = text.translate(_MINUS).strip()
+    numbers = _SUM_NUMBER.findall(plain)
+    if not _SUM_TEXT.fullmatch(plain) or not numbers or any(len(one) > _SUM_DIGITS for one in numbers):
+        return None
+    try:
+        total = _worked_out(ast.parse(plain, mode="eval").body)
+    except SyntaxError, ValueError, RecursionError:
+        return None
+    return f"{total:+d}" if plain.startswith("+") else str(total)
+
+
 def new_call_id() -> str:
     """A worker-minted call id: a UUIDv7, so ids sort by time."""
     return str(uuid.uuid7())
@@ -172,7 +226,8 @@ def new_call_id() -> str:
 class CitationMarkers:
     """Removes `[[<passage id>]]` and `[[tier:<word>]]` markers from streamed text and turns the given ids into
     citations and the given tiers into tier marks. With a `roll`, a `[[roll:<formula>]]` becomes the text it gives for
-    that formula; `rolls` counts them. A formula it gives nothing for is left as its text, and is no roll.
+    that formula; `rolls` counts them. A formula it gives nothing for is left as its text, and is no roll. A
+    `[[sum:<expression>]]` becomes its result (`summed`), or its text when it is no sum.
 
     The display offset runs across every call of one answer, so a graph that calls the model again after a tool keeps
     counting where the last call stopped.
@@ -254,6 +309,12 @@ class CitationMarkers:
                 result = self._roll(formula.group(1))
                 plain.append(formula.group(1) if result is None else result)
                 self.rolls += result is not None
+                position = close + len(CLOSE)
+                continue
+            added = _SUM_MARKER.fullmatch(inside) if close >= 0 else None
+            if added is not None:
+                result = summed(added.group(1))
+                plain.append(added.group(1) if result is None else result)
                 position = close + len(CLOSE)
                 continue
             # Not a marker: the first bracket is text, and the scan goes on from the second.

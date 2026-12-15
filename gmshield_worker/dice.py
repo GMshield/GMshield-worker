@@ -16,9 +16,10 @@ list of hundreds of dice is read by nobody; then no dice may be left out, which 
 Each die comes from the system's secure random source, with no bias.
 
 A roll read in a table is the exception to "the model never sees a result": to name the entry that came up, it must.
-For such a request alone (`lanes.plan.SearchPlan.reads_roll`) a `Tray` is rolled before the answer is written and shown
-to the model, and the markers of that answer take their dice from it, in order: what the GM reads is still this code's
-roll, whatever the model writes beside it.
+So is a roll that the answer builds on, such as the attributes of a character sheet, whose other numbers depend on
+them. For such a request alone (`lanes.plan.SearchPlan.reads_roll`) a `Tray` is rolled before the answer is written
+and shown to the model, and the markers of that answer take their dice from it, in order: what the GM reads is still
+this code's roll, whatever the model writes beside it.
 """
 
 from __future__ import annotations
@@ -33,9 +34,9 @@ MIN_SIDES = 2
 MAX_SIDES = 1000
 MAX_DICE = 100
 SUMMED_DICE = 1000
-# A tray's kinds of dice, and how many of each it holds.
+# A tray's kinds of dice, and how many of each it holds: enough for six attributes of four dice each.
 TRAY_SIDES = (3, 4, 6, 8, 10, 12, 20, 100)
-TRAY_DICE = 20
+TRAY_DICE = 36
 MAX_NUMBER = 1000
 MAX_TOTAL = 1_000_000_000
 

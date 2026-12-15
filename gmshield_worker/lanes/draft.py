@@ -134,12 +134,13 @@ from gmshield_worker.lanes.answer import (
     AnswerJob,
     Pass,
     chosen_pass,
+    lead_pass,
     listed_pass,
     name_pass,
     ruled_pass,
 )
 from gmshield_worker.lanes.plan import name_passes, tabled, titled
-from gmshield_worker.lanes.pointers import LISTED_TOGETHER, beside, choices, chosen, listed, stepped
+from gmshield_worker.lanes.pointers import LISTED_TOGETHER, beside, choices, chosen, entries, listed, stepped
 from gmshield_worker.log import TraceLog
 from gmshield_worker.models.chat import chat_model
 from gmshield_worker.models.output import MODEL_TIER, OWN_TIER, TierMark, Usage, new_call_id
@@ -148,6 +149,18 @@ from gmshield_worker.retrieval import search
 
 KIND = "content.draft"
 UNIT = "worker.draft"
+# A sheet left sums "still to fill in" and got others wrong (QA of 2026-12-15): the worker adds them up
+# (`models.output.summed`), as it rolls the dice, and the model only names the parts. Its examples are the one place
+# beside `DICE_RULE` with digits: no sum can be shown without them.
+SUM_RULE = (
+    "Write every number of the draft that is worked out from other numbers (a value that adds a bonus to a base, a "
+    "total, a number to beat, what doubles or raises a number) as [[sum:<its parts>]]: the whole numbers that make it, "
+    "joined by +, - or * and with brackets where they group, each one a number that the draft states or a source "
+    "gives, for example [[sum:8+3+2]] or [[sum:10+2+4*(6+2)]]. The application writes the result in its place, so "
+    "write neither the parts nor a result beside it. Begin with + a bonus that is shown with its sign: [[sum:+3+2]]. "
+    "Never leave such a number out, nor write it as a formula with words: each bonus has one value, the one the draft "
+    "states, in every sum that uses it. "
+)
 # Instructions only: library text never goes in here (it comes in the user turn, as data).
 DRAFT_PROMPT = (
     "You write a draft of game content that a tabletop game master asks for (a character, a character sheet, an "
@@ -213,11 +226,10 @@ DRAFT_PROMPT = (
     "that the sources offer, when they offer one, arranged as they suggest for that kind of character, or else the "
     "first other way the sources give that needs no roll: a sheet never goes out without its attributes while a "
     "source says how to set them. When the request asks to roll them, roll each with the method the sources give, and "
-    "leave to the GM only what depends on the results. Work out every sum the sources let you work out and write its "
-    "result, never a formula nor a value that still waits for a bonus you know, save what waits for such a roll: each "
-    "bonus has one value, the one the sheet states, in every sum that uses it, and what doubles or raises a number is "
-    "already in the number you write. For a character beyond the starting point (a higher level, rank or "
-    "experience), apply what every step up to it gives: the whole "
+    "leave to the GM only what depends on results you do not see. "
+    + SUM_RULE
+    + "For a character beyond the starting point (a higher level, rank or experience), apply what every step up to it "
+    "gives: the whole "
     "health, the features of each option the character has, the spells or powers, and each increase of an attribute, "
     "which you choose, name in one line and add once to the attribute itself, before you work out every number that "
     "depends on it. Where an option you chose gives one more of something (a spell, a skill, a language, an item), "
@@ -226,8 +238,8 @@ DRAFT_PROMPT = (
     "...' in Portuguese, 'Still to fill in: ...' in English), when there are any: the character's name when the "
     "request gives none, what depends on rolls whose result you do not see, a choice of a kind that no source names an "
     "option of, and, last, each weapon of the sheet that has no damage on it and each feature that has only its name, "
-    "so that the GM never takes a sheet with a gap for a whole one. A choice you can make and a sum you can work out "
-    "never go in that line: make it, or work it out, in the sheet. Before you write it, look in the "
+    "so that the GM never takes a sheet with a gap for a whole one. A choice you can make and a number you can write "
+    "as a sum never go in that line: make it, or write its sum, in the sheet. Before you write it, look in the "
     "sources for each part it would name, and write in the sheet instead what they let you work out: the defense "
     "from the protection on the sheet, the damage of each weapon on it, the value of each trained skill, "
     "what each option and each feature does, and what they change in the numbers above. It only names those "
@@ -266,7 +278,16 @@ DRAFT_PROMPT = (
     "the sources tie to a creature of that strength (its challenge, level or tier, as the system names it) or, when "
     "the sources tie items to the level of the characters instead (a rarity for a level, for example), to the party's "
     "level, and never an item above what they give. When the request asks for magic items and the sources give both "
-    "such a rule and items that fit it, choose among those items, each with its source's marker. Keep the "
+    "such a rule and items that fit it, choose among those items, each with its source's marker. "
+    # An ogre's loot asked for a magic item: one try used the table of what characters start with at a higher level,
+    # the next said that no treasure rule was found and gave none (QA of 2026-12-15).
+    "A table that ties a rarity, a value or a number of items to the characters' level for another purpose (what "
+    "characters start with at a higher level, for example) is such a rule too: use it, and name it in one line. When "
+    "the request asks for magic or special items and the sources give no such rule at all, still give them: choose, "
+    "among the items whose own entry a source holds, one or two of the lowest rarity, value or level that the sources "
+    "give, and say in one line that the sources tie no treasure to that strength or level, so they are a modest "
+    "suggestion for the GM. Never leave out the items the request asks for while a source holds the entry of such an "
+    "item. Keep the "
     "amounts the sources' treasure rule gives for that creature or that party (how many items of each rarity or value, "
     "how many coins or valuables), name each item with the rarity, value or level the sources give it instead of "
     "leaving the choice to the GM, and when it "
@@ -295,7 +316,8 @@ DRAFT_PROMPT = (
     "it. Take every tier, rarity, difficulty rule and label from the sources only, and invent no "
     "scale. If the sources give no guidance on treasure for a creature's strength or a party's level, or on encounter "
     "difficulty, write "
-    "one sentence saying that you did not find it in the sources, and give no tier, rarity or difficulty label. The "
+    "one sentence saying that you did not find it in the sources, and give no tier or difficulty label, nor a rarity "
+    "beyond that of an item you chose as said above, as its own entry states it. The "
     "last part of such a draft itself, before anything else you may be allowed to add after the draft, is a heading in "
     "the request's language ('Base do ajuste' in Portuguese, 'Basis of the fit' in English) followed by a list naming "
     "the creature, the party's size and level ('não definido', in English 'not set', for each of them the user's "
@@ -357,6 +379,8 @@ PLANNED_PASSAGES = search.LIMIT + search.GUIDANCE_LIMIT
 # for, and the time after which it starts no further such search, nor one for a rule of the same name as a listed part.
 CHOICES = 12
 CHOICE_PASSES = 3
+# The most named entries whose opening a draft searches (`lanes.pointers.entries`).
+LEADS = 3
 TABLES_SECONDS = 2.0
 # The most tokens of a draft, twice an answer's: a whole character sheet of a higher level was cut at 4,096 (QA of
 # 2026-12-14). What it writes is all that is paid for; the limit only stops a draft that never ends.
@@ -463,7 +487,8 @@ class DraftJob(AnswerJob):
         """Story 7.3: the sources of the request's own search, then one more pass (`further`) for each of
         `GUIDANCE_QUERIES`, for each query of the turn's search plan (`lanes.plan`, its passages with their whole
         sections) and for each of its first names that no planned query holds (`lanes.plan.name_passes`), then for the
-        options of the choices that what they found asks for (`lanes.pointers.choices`), for the titles that the table
+        options of the choices that what they found asks for (`lanes.pointers.choices`), for the opening of each named
+        entry (`lanes.pointers.entries`: what a class gives every character of it), for the titles that the table
         of a named entry lists (`lanes.pointers.listed`: what a class gives at each level) and for the rules of those
         names (`lanes.pointers.stepped`), and last for each title that what they found points to (`pointed_sources`: a
         background's feat), merged into them
@@ -484,13 +509,14 @@ class DraftJob(AnswerJob):
             *(name_pass(name) for name in name_passes(names, self.plan.searches)),
         ]
         found = self.further(job, checked, found, passes, log, seconds=PLANNED_SECONDS)
+        leads = [lead_pass(entry) for entry in entries(found.passages, names, LEADS)]
         tables = [
             listed_pass(name, titles[at : at + LISTED_TOGETHER])
             for name, titles in listed(found.passages, names, LISTED_TITLES)
             for at in range(0, len(titles), LISTED_TOGETHER)
         ]
         # What the request names comes first, with a time of its own: the rest only completes it.
-        found = self.further(job, checked, found, tables, log, seconds=NAMES_SECONDS)
+        found = self.further(job, checked, found, [*leads, *tables], log, seconds=NAMES_SECONDS)
         options = [chosen_pass(kind, titles) for kind, titles in choices(found.passages, CHOICES)[:CHOICE_PASSES]]
         rules, apart = stepped(found.passages, names, LISTED_TITLES), beside(found.passages, names)
         ruled = [ruled_pass(rules[at : at + LISTED_TOGETHER], apart) for at in range(0, len(rules), LISTED_TOGETHER)]
