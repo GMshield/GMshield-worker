@@ -48,6 +48,37 @@ def main() -> int:
     )
     if completed.returncode != 0:
         return completed.returncode
+
+    jobs_init = TARGET / "api" / "jobs" / "__init__.py"
+    jobs_init.write_text(
+        '"""Endpoint functions for the generated internal API client."""\n\n'
+        "from . import (\n"
+        "    claim_job,\n"
+        "    post_job_events,\n"
+        "    read_job_passage_chapters,\n"
+        "    read_job_passage_sections,\n"
+        "    read_job_passages,\n"
+        "    read_job_records,\n"
+        "    renew_job_claim,\n"
+        "    report_job_outcome,\n"
+        "    resolve_job_terms,\n"
+        "    state_index_recipe,\n"
+        ")\n\n"
+        "__all__ = (\n"
+        '    "claim_job",\n'
+        '    "post_job_events",\n'
+        '    "read_job_passage_chapters",\n'
+        '    "read_job_passage_sections",\n'
+        '    "read_job_passages",\n'
+        '    "read_job_records",\n'
+        '    "renew_job_claim",\n'
+        '    "report_job_outcome",\n'
+        '    "resolve_job_terms",\n'
+        '    "state_index_recipe",\n'
+        ")\n",
+        encoding="utf-8",
+    )
+
     # Records which contract the client came from, so that a test catches a stale client.
     document = CONTRACT.read_bytes()
     version = json.loads(document)["info"]["version"]
