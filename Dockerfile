@@ -72,6 +72,8 @@ RUN apt-get update \
         openssl-provider-legacy \
         libc6 \
         libc-bin \
+        login.defs \
+        passwd \
         tesseract-ocr=5.5.0-1+b1 \
         libtesseract5=5.5.0-1+b1 \
         tesseract-ocr-por=1:4.1.0-2 \
